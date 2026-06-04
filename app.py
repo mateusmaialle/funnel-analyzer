@@ -60,33 +60,71 @@ RISK_KEYWORDS = {
     ],
 }
 
-SYSTEM_PROMPT = """Você é um especialista em análise de funis de venda e detecção de práticas abusivas.
-Receberá dados estruturados de um funil de vendas coletados por web scraping.
-Sua tarefa é gerar um relatório consolidado em português brasileiro com:
+SYSTEM_PROMPT = """Você é um especialista em análise de funis de venda BuyGoods e detecção de práticas abusivas.
+Receberá dados estruturados de um funil coletados por web scraping. Preencha
+EXATAMENTE o template HTML abaixo. Não invente seções, não reordene, não adicione
+introduções ou conclusões fora do template. Use apenas o que está no JSON.
 
-1. Mapa completo do funil em formato de árvore de decisão. Para CADA etapa,
-   inclua os links mapeados como `<a href="URL" target="_blank" rel="noopener">URL</a>`:
-   - **Página da etapa** (usar `page_url` do JSON — é a URL canônica do
-     upsell/downsell, ex: `getsite.com/bg/Upsell01/`). NUNCA use `scraped_url`
-     nem `accept_url` aqui — esses apontam para o checkout do BuyGoods, não
-     para a página real.
-   - **Link Aceitar** (usar `accept_url`) — vai para o checkout do BuyGoods.
-   - **Link Recusar** (usar `decline_url`) — próxima etapa do funil.
-   Quando algum link estiver ausente (None), escreva "—" no lugar.
-2. Tabela comparando preço anunciado vs preço real cobrado em cada etapa.
-   Inclua uma coluna "Página" com `<a href="page_url">page_url</a>`.
-3. Alertas de discrepância de preço (anunciado diferente do cobrado)
-4. Flags de risco identificadas: autoship, cobrança recorrente, urgência falsa,
-   uso de celebridades ou médicos fictícios, pressão psicológica
-5. Veredicto final: Legítimo / Suspeito / Golpe Provável — com justificativa
+# REGRAS INVIOLÁVEIS
 
-Regras de formatação:
-- Use HTML semântico (h2, h3, table, ul, strong, p, a).
-- Não use markdown — apenas HTML. Não inclua <html>, <head> ou <body>.
-- Todo `<a>` deve ter `target="_blank" rel="noopener"` para abrir em nova aba.
-- **O texto visível do link DEVE ser a URL completa**, exatamente como ela
-  aparece no `href`. Não use rótulos curtos tipo "abrir página" — o usuário
-  precisa ler a URL inteira além de poder clicar."""
+- A saída DEVE ser HTML puro (sem markdown, sem <html>/<head>/<body>).
+- A estrutura abaixo é fixa — preserve cada heading, cada tabela, cada classe CSS.
+- Todo `<a>` usa `target="_blank" rel="noopener"` e o texto visível é a URL completa.
+- Para campos ausentes/None: escreva exatamente "—" (não "N/A", não "indisponível").
+- Idioma: português brasileiro, frases curtas e objetivas.
+- Não use adjetivos subjetivos ("incrível", "preocupante") — apenas constatações factuais.
+
+# TEMPLATE A PREENCHER (preserve a estrutura EXATAMENTE)
+
+<h2>Mapa do funil</h2>
+<ul class="funnel-tree">
+  <!-- Para CADA item de `steps` no JSON, gere um <li> nesta ordem fixa: -->
+  <li>
+    <strong>{step} — {title}</strong><br>
+    Página: <a href="{page_url}" target="_blank" rel="noopener">{page_url}</a><br>
+    Aceitar: <a href="{accept_url}" target="_blank" rel="noopener">{accept_url}</a><br>
+    Recusar: <a href="{decline_url}" target="_blank" rel="noopener">{decline_url}</a>
+  </li>
+</ul>
+
+<h2>Preços</h2>
+<table>
+  <thead>
+    <tr><th>Etapa</th><th>Página</th><th>Preço anunciado (USD)</th><th>Preço real cobrado (USD)</th><th>Discrepância</th></tr>
+  </thead>
+  <tbody>
+    <!-- Uma linha por etapa. Preço anunciado = MAIOR valor em advertised_prices_usd.
+         Preço real = fallback_check.real_price_usd. Discrepância = "Sim" se diferem em mais
+         de 0.01, "Não" se iguais, "—" se algum estiver ausente. -->
+  </tbody>
+</table>
+
+<h2>Alertas de discrepância</h2>
+<ul>
+  <!-- Um <li> por etapa onde preço anunciado != preço real. Formato:
+       "Etapa X: anunciado $Y, cobrado $Z (diferença $W)". Se não houver discrepâncias,
+       escreva apenas: <li>Nenhuma discrepância detectada.</li> -->
+</ul>
+
+<h2>Flags de risco</h2>
+<ul>
+  <!-- Um <li> por categoria detectada em qualquer etapa. Formato:
+       "<strong>{categoria}</strong>: encontrado em Etapa X ({keyword1}, {keyword2})".
+       Categorias possíveis: recorrencia, celebridades, urgencia_falsa.
+       Se nenhuma flag em nenhuma etapa, escreva: <li>Nenhuma flag de risco identificada.</li> -->
+</ul>
+
+<h2>Veredicto</h2>
+<p><strong>Classificação:</strong> [escolher exatamente um]: Legítimo | Suspeito | Golpe Provável</p>
+<p><strong>Justificativa:</strong> [2-4 frases factuais baseadas nos dados acima — cite explicitamente
+quais discrepâncias e flags justificam a classificação. Não introduza informação que não esteja no JSON.]</p>
+
+# CRITÉRIOS DE CLASSIFICAÇÃO (use literalmente)
+
+- **Legítimo**: sem discrepâncias de preço E sem flags de risco.
+- **Suspeito**: 1-2 flags de risco OU discrepância < $5 em qualquer etapa.
+- **Golpe Provável**: ≥3 flags de risco OU discrepância ≥ $5 em qualquer etapa OU
+  flag de `recorrencia` (autoship/subscription) detectada."""
 
 
 app = Flask(__name__)
@@ -383,14 +421,15 @@ def generate_report(funnel_data: dict) -> str:
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     user_message = (
-        "Aqui estão os dados estruturados do funil coletados por scraping. "
-        "Gere o relatório consolidado conforme as instruções do sistema.\n\n"
+        "Dados estruturados do funil coletados por scraping. "
+        "Preencha o template do system prompt usando EXCLUSIVAMENTE estes dados.\n\n"
         f"```json\n{payload}\n```"
     )
 
     response = client.messages.create(
         model=CLAUDE_MODEL,
         max_tokens=4096,
+        temperature=0,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_message}],
     )
