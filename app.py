@@ -110,16 +110,25 @@ servem apenas para ancorar percepção, não são o preço cobrado.
 <ul>
   <!-- IMPORTANTE: o que importa para detecção de golpe é COBRADO > ANUNCIADO.
        O contrário (cobrado < anunciado) é raro e tipicamente indica erro de
-       coleta ou desconto promocional — NUNCA tratar como sinal de golpe.
+       coleta — quando isso acontece o sistema dispara 2ª coleta automática
+       (campo `price_recheck` no JSON da etapa).
 
-       Para cada etapa:
-       - Se cobrado > anunciado em mais de $0.50:
-         <li><strong>Etapa X — Surpresa de cobrança:</strong> anunciado $A, cobrado $B (cliente paga $C a mais).</li>
-       - Se cobrado < anunciado em mais de $0.50:
-         <li><strong>Etapa X — Possível erro de coleta:</strong> anunciado $A, cobrado $B. Cobrado MENOR que anunciado — improvável ser golpe; pode ser desconto promocional ou preço âncora capturado incorretamente.</li>
-       - Se preços iguais (±$0.50) ou algum ausente: NÃO listar.
+       Para cada etapa, decida o item assim:
 
-       Se nenhuma etapa tem discrepância relevante:
+       1) Se cobrado > anunciado em mais de $0.50:
+          <li><strong>Etapa X — Surpresa de cobrança:</strong> anunciado $A, cobrado $B (cliente paga $C a mais).</li>
+
+       2) Se cobrado < anunciado em mais de $0.50 E existe `price_recheck`:
+          - Se `price_recheck.corrected == true`:
+            <li><strong>Etapa X — Coleta corrigida:</strong> 1ª coleta mostrou anunciado $A1 / cobrado $B1 (improvável). 2ª coleta corrigiu para anunciado $A2 / cobrado $B2 — valores em uso. <em>Nenhuma discrepância real.</em></li>
+          - Se `price_recheck.confirmed == true`:
+            <li><strong>Etapa X — Cobrado abaixo do anunciado (confirmado):</strong> anunciado $A, cobrado $B. Duas coletas independentes bateram — provável desconto promocional ou checkout misturando produtos. Não é sinal de golpe.</li>
+          - Se nenhum dos dois (inconclusivo):
+            <li><strong>Etapa X — Verificação inconclusiva:</strong> 1ª coleta mostrou anunciado $A1 / cobrado $B1; 2ª coleta divergiu (anunciado $A2 / cobrado $B2). Dados de preço desta etapa não são confiáveis — recomendado conferir manualmente em <a href="{page_url}" target="_blank" rel="noopener">{page_url}</a>.</li>
+
+       3) Se preços iguais (±$0.50) ou algum ausente: NÃO listar.
+
+       Se nenhuma etapa tem item para listar:
        <li>Nenhuma surpresa de cobrança detectada.</li> -->
 </ul>
 
@@ -427,6 +436,96 @@ def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict |
         page.close()
 
 
+def needs_price_recheck(step: dict) -> bool:
+    """Identifica cenário improvável: cobrado < anunciado em mais de $0.50.
+
+    Quando isso acontece, provavelmente o scraper pegou âncora como preço real
+    (preço anunciado inflado) ou o fallback bateu numa página intermediária.
+    Vale repetir a coleta antes de mostrar pro usuário.
+    """
+    advertised = step.get("advertised_price_usd")
+    fb = step.get("fallback_check") or {}
+    real = fb.get("real_price_usd")
+    if advertised is None or real is None:
+        return False
+    return (advertised - real) > 0.50
+
+
+def recheck_step_prices(browser_context, step: dict) -> dict:
+    """Re-navega na página e refaz a coleta de preço + fallback de checkout.
+
+    Adiciona `price_recheck` ao step com:
+        - triggered: True (sempre quando esta função roda)
+        - reason: descrição do cenário que disparou
+        - first_advertised / first_real: valores da 1ª coleta
+        - second_advertised / second_real: valores da 2ª coleta
+        - confirmed: bool — se os dois batem (±$0.50), confirmação real
+        - corrected: bool — se a 2ª coleta atualizou os valores no step
+    """
+    scraped_url = step.get("scraped_url")
+    accept_url = step.get("accept_url")
+    first_advertised = step.get("advertised_price_usd")
+    first_real = (step.get("fallback_check") or {}).get("real_price_usd")
+
+    recheck: dict = {
+        "triggered": True,
+        "reason": (
+            f"Cobrado (${first_real}) menor que anunciado (${first_advertised}) — "
+            "improvável; refazendo coleta."
+        ),
+        "first_advertised_usd": first_advertised,
+        "first_real_usd": first_real,
+        "second_advertised_usd": None,
+        "second_real_usd": None,
+        "confirmed": False,
+        "corrected": False,
+    }
+
+    if not scraped_url:
+        recheck["error"] = "sem scraped_url, não foi possível repetir."
+        step["price_recheck"] = recheck
+        return step
+
+    page = browser_context.new_page()
+    try:
+        page.goto(scraped_url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
+        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+        price_data_2 = extract_prices_structured(page)
+        recheck["second_advertised_usd"] = price_data_2["real_advertised_usd"]
+    except PlaywrightTimeout:
+        recheck["error"] = "timeout ao refazer página."
+    except Exception as exc:
+        recheck["error"] = f"erro refazendo página: {exc}"
+    finally:
+        page.close()
+
+    if accept_url:
+        fb_2 = fetch_fallback_real_price(browser_context, accept_url) or {}
+        recheck["second_real_usd"] = fb_2.get("real_price_usd")
+
+    sa = recheck["second_advertised_usd"]
+    sr = recheck["second_real_usd"]
+
+    # Confirmação: os dois pares batem (1ª ≈ 2ª) — cenário raro mas real.
+    matches_advertised = sa is not None and first_advertised is not None and abs(sa - first_advertised) <= 0.50
+    matches_real = sr is not None and first_real is not None and abs(sr - first_real) <= 0.50
+    recheck["confirmed"] = matches_advertised and matches_real
+
+    # Correção: se 2ª coleta mudou e elimina a inversão, atualiza o step.
+    if not recheck["confirmed"]:
+        new_advertised = sa if sa is not None else first_advertised
+        new_real = sr if sr is not None else first_real
+        if new_advertised is not None and new_real is not None and new_real >= new_advertised - 0.50:
+            step["advertised_price_usd"] = new_advertised
+            if "fallback_check" not in step or step["fallback_check"] is None:
+                step["fallback_check"] = {}
+            step["fallback_check"]["real_price_usd"] = new_real
+            recheck["corrected"] = True
+
+    step["price_recheck"] = recheck
+    return step
+
+
 def scrape_step(browser_context, url: str, step_label: str,
                 page_url: str | None = None) -> dict:
     """Coleta dados de uma página do funil (Upsell, Downsell ou checkout inicial).
@@ -543,6 +642,17 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                     step["fallback_check"] = fetch_fallback_real_price(
                         context, step["accept_url"]
                     )
+
+                if needs_price_recheck(step):
+                    status(f"  └ Cobrado < anunciado — refazendo coleta de preço...")
+                    recheck_step_prices(context, step)
+                    rc = step.get("price_recheck", {})
+                    if rc.get("corrected"):
+                        status("    └ Valores corrigidos na 2ª coleta.")
+                    elif rc.get("confirmed"):
+                        status("    └ Valores confirmados (raro mas consistente).")
+                    else:
+                        status("    └ 2ª coleta inconclusiva — relatório sinalizará.")
 
                 funnel_data["steps"].append(step)
 
