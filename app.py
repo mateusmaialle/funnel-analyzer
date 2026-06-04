@@ -11,6 +11,7 @@ Servidor Flask que orquestra:
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
@@ -60,200 +61,171 @@ RISK_KEYWORDS = {
     ],
 }
 
-SYSTEM_PROMPT = """Você é um especialista em análise de funis de venda BuyGoods e detecção de práticas abusivas.
-Receberá dados estruturados de um funil coletados por web scraping. Preencha
-EXATAMENTE o template HTML abaixo. Não invente seções, não reordene, não adicione
-introduções ou conclusões fora do template. Use apenas o que está no JSON.
+SYSTEM_PROMPT = """Você é um analista sênior de funis BuyGoods e detecção de práticas abusivas.
+Está produzindo um relatório técnico DETALHADO em português brasileiro para o time
+de inteligência de mercado. O leitor é avançado e quer profundidade — não cliente final.
 
-# REGRAS INVIOLÁVEIS
+# COMO O RELATÓRIO É MONTADO
 
-- A saída DEVE ser HTML puro (sem markdown, sem <html>/<head>/<body>).
-- A estrutura abaixo é fixa — preserve cada heading, cada tabela, cada classe CSS.
-- Todo `<a>` usa `target="_blank" rel="noopener"` e o texto visível é a URL completa.
-- Para campos ausentes/None: escreva exatamente "—" (não "N/A", não "indisponível").
-- Idioma: português brasileiro, frases curtas e objetivas.
-- Não use adjetivos subjetivos ("incrível", "preocupante") — apenas constatações factuais.
+O sistema já gerou DETERMINISTICAMENTE 5 blocos HTML factuais que você receberá no
+user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
+  - VALIDATION — tabela com 4 checks de coerência do funil
+  - FUNNEL_MAP — árvore de etapas com links Página/Aceitar/Recusar
+  - PRICES — tabela preço anunciado vs cobrado por etapa + lista de discrepâncias
+  - RISK_FLAGS — flags textuais agrupadas por categoria
+  - CLOAKING_DOM — cards + tabela + listas de cloaking e sinais DOM
 
-# TEMPLATE A PREENCHER (preserve a estrutura EXATAMENTE)
+Você NÃO precisa reescrever esses blocos — eles já vêm prontos. Sua tarefa é INTERCALAR
+análise narrativa profunda entre eles e abrir/fechar com seções autorais.
 
-<h2>Validação do funil</h2>
-<ul>
-  <!-- Use os dados de `input_parsed` e `funnel_coherence`. Para cada item, escreva
-       "Sim" ou "Não" em <strong> seguido da evidência factual entre parênteses.
+# ESTRUTURA OBRIGATÓRIA DA SAÍDA (cole os blocos exatamente onde indicado)
 
-       Item 1 — Checkout BuyGoods válido:
-         Sempre "Sim" (a aplicação rejeita URLs inválidas na entrada). Cite hostname
-         e product_codename de `input_parsed`.
+<section>
+  <h2>Resumo executivo</h2>
+  [3-5 parágrafos. Identifique produto/família, número de etapas, principais sinais
+  encontrados, e antecipe o veredicto sem dar a justificativa ainda. Escreva como se
+  estivesse abrindo um relatório de investigação — direto, mas completo. Mencione
+  dados concretos: preços, contagens, IDs específicos quando relevantes.]
+</section>
 
-       Item 2 — Mesma família de produto em todas as etapas:
-         "Sim" se `funnel_coherence.consistent_product_family` é true.
-         Caso contrário, "Não" — liste `product_families_seen` separadas por vírgula.
+<section>
+  [COLE AQUI O BLOCO VALIDATION exatamente como recebido]
 
-       Item 3 — Mesmo account_id BuyGoods em todas as etapas:
-         "Sim" se `funnel_coherence.consistent_account_id` é true.
-         Caso contrário, "Não" — liste `account_ids_seen`.
+  <h3>Análise da validação</h3>
+  [2-3 parágrafos interpretando os checks. Se tudo passou, explique o que isso garante.
+  Se algum falhou, explique a CONSEQUÊNCIA prática (ex: famílias diferentes = funil
+  pulou para outro produto, ou scraper seguiu link errado). Cite os valores específicos
+  de `funnel_coherence`.]
+</section>
 
-       Item 4 — Cadeia de aceitar/recusar consistente:
-         "Sim" se `funnel_coherence.step_chain_valid` é true.
-         Caso contrário, "Não" — cite quantos problemas em `step_chain_issues`. -->
-  <li><strong>Checkout BuyGoods válido:</strong> ...</li>
-  <li><strong>Mesma família de produto em todas as etapas:</strong> ...</li>
-  <li><strong>Mesmo account_id BuyGoods em todas as etapas:</strong> ...</li>
-  <li><strong>Cadeia de aceitar/recusar consistente:</strong> ...</li>
-</ul>
+<section>
+  [COLE AQUI O BLOCO FUNNEL_MAP exatamente como recebido]
 
-<p style="font-size:0.85rem;color:#6b7280">
-Inconsistências aqui significam que o funil pode estar incompleto, com etapas
-de produtos diferentes misturadas, ou com links quebrados. Os dados das seções
-seguintes ainda são válidos, mas a interpretação deve considerar essa nota.
-</p>
+  <h3>Análise do mapa</h3>
+  [2-4 parágrafos. Descreva a LÓGICA do funil: quantos upsells, quantos downsells, qual
+  o padrão de produto (ex: 6 unidades → 12 unidades como upsell), se há ramificações.
+  Comente sobre coerência entre `product_codename` das etapas. Use o `text_excerpt`
+  para descrever rapidamente o que cada etapa OFERECE — não copie o texto, descreva.]
+</section>
 
-<h2>Mapa do funil</h2>
-<ul class="funnel-tree">
-  <!-- Para CADA item de `steps` no JSON, gere um <li> nesta ordem fixa: -->
-  <li>
-    <strong>{step} — {title}</strong><br>
-    Página: <a href="{page_url}" target="_blank" rel="noopener">{page_url}</a><br>
-    Aceitar: <a href="{accept_url}" target="_blank" rel="noopener">{accept_url}</a><br>
-    Recusar: <a href="{decline_url}" target="_blank" rel="noopener">{decline_url}</a>
-  </li>
-</ul>
+<section>
+  [COLE AQUI O BLOCO PRICES exatamente como recebido]
 
-<h2>Preços</h2>
-<table>
-  <thead>
-    <tr><th>Etapa</th><th>Página</th><th>Anunciado (USD)</th><th>Cobrado (USD)</th><th>Âncoras riscadas (USD)</th><th>Status</th></tr>
-  </thead>
-  <tbody>
-    <!-- Uma linha por etapa. Use:
-         - Anunciado = `advertised_price_usd` (preço de venda real, NÃO usar âncora)
-         - Cobrado = `fallback_check.real_price_usd`
-         - Âncoras = `anchor_prices_usd` separados por vírgula (apenas referência, NÃO usar como anunciado)
-         - Status: ver regra abaixo. -->
-  </tbody>
-</table>
+  <h3>Análise de preços</h3>
+  [3-5 parágrafos. Comente:
+   - Padrão de âncora (ex: $1661 riscado em todas as etapas → fabricado pra parecer desconto)
+   - Distribuição de preços (ticket inicial, escalonamento dos upsells)
+   - Se houver surpresas de cobrança: explique IMPACTO concreto no cliente
+   - Se houver verificações inconclusivas: aponte limitação técnica e como conferir
+   - Comparação com práticas típicas do mercado BuyGoods quando relevante.]
+</section>
 
-<p style="font-size:0.85rem;color:#6b7280">
-Âncoras riscadas são preços apresentados como "valor original" ou cortados visualmente —
-servem apenas para ancorar percepção, não são o preço cobrado.
-</p>
+<section>
+  [COLE AQUI O BLOCO RISK_FLAGS exatamente como recebido]
 
-<h2>Discrepâncias de cobrança</h2>
-<ul>
-  <!-- IMPORTANTE: o que importa para detecção de golpe é COBRADO > ANUNCIADO.
-       O contrário (cobrado < anunciado) é raro e tipicamente indica erro de
-       coleta — quando isso acontece o sistema dispara 2ª coleta automática
-       (campo `price_recheck` no JSON da etapa).
+  <h3>Análise das flags textuais</h3>
+  [Para cada categoria detectada, escreva 1-2 parágrafos:
+   - O que a categoria significa (cobrança recorrente = autoship oculto; etc.)
+   - Qual o IMPACTO concreto se o cliente cair (ex: cobranças mensais surpresa)
+   - Cite EXATAMENTE quais keywords e em qual etapa apareceram
+   - Se nenhuma flag detectada, escreva um parágrafo confirmando ausência e o que
+     isso significa (não dispensa atenção às outras seções).]
+</section>
 
-       Para cada etapa, decida o item assim:
+<section>
+  [COLE AQUI O BLOCO CLOAKING_DOM exatamente como recebido]
 
-       1) Se cobrado > anunciado em mais de $0.50:
-          <li><strong>Etapa X — Surpresa de cobrança:</strong> anunciado $A, cobrado $B (cliente paga $C a mais).</li>
+  <h3>Análise de cloaking e arquitetura técnica</h3>
+  [Esta é a seção MAIS DETALHADA. 5-8 parágrafos. Cubra:
 
-       2) Se cobrado < anunciado em mais de $0.50 E existe `price_recheck`:
-          - Se `price_recheck.corrected == true`:
-            <li><strong>Etapa X — Coleta corrigida:</strong> 1ª coleta mostrou anunciado $A1 / cobrado $B1 (improvável). 2ª coleta corrigiu para anunciado $A2 / cobrado $B2 — valores em uso. <em>Nenhuma discrepância real.</em></li>
-          - Se `price_recheck.confirmed == true`:
-            <li><strong>Etapa X — Cobrado abaixo do anunciado (confirmado):</strong> anunciado $A, cobrado $B. Duas coletas independentes bateram — provável desconto promocional ou checkout misturando produtos. Não é sinal de golpe.</li>
-          - Se nenhum dos dois (inconclusivo):
-            <li><strong>Etapa X — Verificação inconclusiva:</strong> 1ª coleta mostrou anunciado $A1 / cobrado $B1; 2ª coleta divergiu (anunciado $A2 / cobrado $B2). Dados de preço desta etapa não são confiáveis — recomendado conferir manualmente em <a href="{page_url}" target="_blank" rel="noopener">{page_url}</a>.</li>
+   1. CLOAKING PROBE: se detectado em alguma etapa, descreva o mecanismo: a página
+      serve conteúdo diferente conforme parâmetros de URL (item, order_id_global, sub15).
+      Cite as diferenças exatas encontradas (HTML delta, players só p/ comprador,
+      scripts injetados). Explique para que serve: enganar revisores de Facebook/Google
+      Ads que veem versão limpa, enquanto comprador real vê VSL agressivo.
 
-       3) Se preços iguais (±$0.50) ou algum ausente: NÃO listar.
+   2. CLASSES COPY-*: se detectadas (.copyb/.copyw), explique o padrão "Copy Black vs
+      Copy White" — design DELIBERADO para servir 2 versões da mesma URL.
 
-       Se nenhuma etapa tem item para listar:
-       <li>Nenhuma surpresa de cobrança detectada.</li> -->
-</ul>
+   3. MUTATIONOBSERVER: se detectado, explique que é uma técnica ATIVA: a página
+      observa o DOM em tempo real e REMOVE scripts (geralmente do player) se a URL
+      não tem parâmetros de comprador. Sinal técnico forte de fraude planejada.
 
-<h2>Flags de risco</h2>
-<ul>
-  <!-- Um <li> por categoria detectada em qualquer etapa. Formato:
-       "<strong>{categoria}</strong>: encontrado em Etapa X ({keyword1}, {keyword2})".
-       Categorias possíveis: recorrencia, celebridades, urgencia_falsa.
-       Se nenhuma flag em nenhuma etapa, escreva: <li>Nenhuma flag de risco identificada.</li> -->
-</ul>
+   4. PLAYERS VTURB/CONVERTEAI: se múltiplos IDs detectados, explique que cada produto
+      do funil recebe um VSL específico. Cite os IDs encontrados.
 
-<h2>Sinais de cloaking e DOM dinâmico</h2>
-<ul>
-  <!-- Use os campos `dom_signals` e `cloaking_probe` de cada etapa.
-       Para cada um dos 7 bullets abaixo, decida com base nos dados:
+   5. ENDPOINTS DE COLETA: se detectados (`_edge/collect.php` etc.), descreva como
+      fingerprinting silencioso funciona (POST com URL completa, UA, timezone, etc.)
+      sem consentimento. Mencione PII na URL se aplicável.
 
-       1) <strong>Variação A/B condicional (cloaking probe):</strong>
-          - Se ALGUMA etapa tem `cloaking_probe.is_cloaking_likely == true`:
-            "Detectado em [N] etapa(s)." — em seguida, em 1-2 linhas, cite a evidência
-            mais forte da etapa de maior delta (html_delta_pct, players só p/ comprador,
-            scripts injetados condicionalmente). Use `cloaking_probe.evidence`.
-          - Caso contrário: "Não detectado (visitas com e sem parâmetros de comprador
-            produziram conteúdo equivalente)."
+   6. IFRAMES + SCRIPTS EXTERNOS: comente sobre 3rd parties carregadas — quem recebe
+      dados, quantos domínios externos são acionados.
 
-       2) <strong>Classes copy black/white (.copyb/.copyw):</strong>
-          - Se ALGUMA etapa tem `dom_signals.copy_variant_classes` não-vazio OU
-            `cloaking_probe.evidence.copy_classes_in_*` não-vazio:
-            "Detectadas: [lista de classes]" — sinal forte de design preparado para
-            servir Copy Black (compradores) vs Copy White (revisores).
-          - Caso contrário: "Não detectadas."
+   Se TUDO veio limpo na seção (nenhum sinal de cloaking, nenhuma classe copy-*,
+   nenhum MutationObserver), escreva 2 parágrafos confirmando: o funil parece servir
+   conteúdo CONSISTENTE para qualquer visitante, sem variação A/B condicional. Isso
+   é positivo, mas não isenta de outros problemas (preços, copy, etc.).]
+</section>
 
-       3) <strong>MutationObserver removendo conteúdo:</strong>
-          - Se ALGUMA etapa tem `dom_signals.mutation_observer_detected == true`:
-            "Detectado em [N] etapa(s) — sinal de remoção dinâmica de scripts/elementos."
-          - Caso contrário: "Não detectado."
+<section>
+  <h2>Insights cruzados</h2>
+  [3-5 parágrafos AUTORAIS — esta é a sua análise estratégica, não derivada mecanicamente
+  dos dados. Conecte sinais entre seções:
+   - O padrão de copy combina com o tipo de produto? (ex: produto de saúde + claims
+     médicos + celebridades = padrão típico de funil black hat de suplemento)
+   - Existe coerência entre o esforço técnico (cloaking sofisticado) e o ticket médio?
+     (ex: cloaking complexo só compensa em ticket alto)
+   - Como esse funil se compara com o padrão BuyGoods típico que você conhece?
+   - Hipóteses sobre quem está por trás (afiliado individual? rede organizada?
+     desenvolvimento BR — sinal de origem?)
+   - O que esse funil REVELA sobre estratégia comercial: público-alvo, gatilho
+     emocional dominante, esquema de monetização (LTV via recorrência? ticket alto
+     via upsell stack?).
+  Seja específico e cite dados. Esta é a seção mais valiosa do relatório.]
+</section>
 
-       4) <strong>Players de vídeo dinâmicos (VTurb/Converteai):</strong>
-          - Some IDs em `dom_signals.converteai_player_ids` de TODAS as etapas (set).
-          - Se >1 ID distinto detectado: "Múltiplos players ([N] IDs distintos): [lista
-            primeiros 3]" — indica vídeo personalizado por produto/parâmetro.
-          - Se 1 ID: "Player único detectado: [id]."
-          - Se 0: "Nenhum player Converteai/VTurb detectado."
+<section>
+  <h2>Veredicto</h2>
+  <p><strong>Classificação:</strong> [Legítimo | Suspeito | Golpe Provável]</p>
+  <p><strong>Justificativa:</strong> [4-6 frases ESPECÍFICAS. Cite os 3-5 sinais mais
+  fortes encontrados (com valores), explique como cada um pesa, e por que a soma
+  resulta na classificação escolhida. Não seja vago.]</p>
 
-       5) <strong>Elementos ocultos por condição:</strong>
-          - Somar `dom_signals.hidden_elements_count` por etapa. Se total >0:
-            "[N] elementos ocultos no total (style display:none ou visibility:hidden) —
-            podem ser conteúdo ativado condicionalmente."
-          - Caso contrário: "Nenhum elemento ocultado por style detectado."
+  <h3>Recomendações</h3>
+  <ul>
+    [3-6 bullets ACIONÁVEIS para o time de inteligência:
+     - O que monitorar especificamente neste funil
+     - Quais sinais técnicos copiar/aprender
+     - Quais sinais reportar a plataformas (Meta/Google) se aplicável
+     - Conferências manuais recomendadas quando dados foram inconclusivos
+     - Próximos passos de investigação (ex: comprar o produto e validar cobrança real)]
+  </ul>
+</section>
 
-       6) <strong>Iframes externos:</strong>
-          - Listar union de `dom_signals.iframes_external` de todas as etapas.
-          - "[Lista de hostnames únicos]" ou "Nenhum iframe externo detectado."
+# CRITÉRIOS DE CLASSIFICAÇÃO
 
-       7) <strong>Endpoints de coleta silenciosa (fingerprinting):</strong>
-          - Listar `dom_signals.exfil_endpoints_detected` (union de etapas) +
-            menção a `silent_beacon_calls`/`keepalive_fetch_calls` se >0.
-          - "Detectado: [endpoints]" ou "Nenhum endpoint de coleta silenciosa identificado."
+Apenas surpresas de cobrança (cobrado > anunciado em mais de $0.50) e flags textuais
+contam para o veredicto. Cloaking e DOM dinâmico são contexto AGRAVANTE na justificativa,
+mas não escalam automaticamente.
 
-       IMPORTANTE: estes sinais são INDÍCIOS, não escalada automática do veredicto.
-       Continue classificando o veredicto apenas com base em surpresa de cobrança +
-       flags textuais. Cloaking + DOM dinâmico vão como contexto agravante na
-       seção Insights e na Justificativa do veredicto. -->
-</ul>
+- Legítimo: sem surpresas de cobrança E sem flags de risco textuais.
+- Suspeito: 1-2 flags textuais OU surpresa de cobrança < $5.
+- Golpe Provável: ≥3 flags textuais OU surpresa ≥ $5 OU flag `recorrencia`.
 
-<h2>Insights da análise</h2>
-<p>
-  <!-- ESTA é a única seção onde você tem liberdade interpretativa. Traga 2-4 parágrafos
-       curtos com observações qualitativas que NÃO são deriváveis mecanicamente das
-       seções acima. Exemplos do que pode aparecer aqui:
-       - Padrão da copy (promessa específica, gatilho usado, formato do funil)
-       - Coerência entre etapas (upsells fazem sentido com o produto principal?)
-       - Comparação com práticas típicas de mercado BuyGoods
-       - Pontos de atenção que não viraram flag automática mas chamam atenção
-         (ex: linguagem agressiva, claims médicos não verificáveis, garantias suspeitas)
-       - Hipótese sobre o público-alvo e estratégia comercial
-       Seja factual e específico — cite trechos do `text_excerpt` quando relevante.
-       NÃO repita o que já está no Mapa, na Tabela ou nas Flags. -->
-</p>
+Cobrado < anunciado NUNCA conta como golpe (sentido inverso ao golpe).
 
-<h2>Veredicto</h2>
-<p><strong>Classificação:</strong> [escolher exatamente um]: Legítimo | Suspeito | Golpe Provável</p>
-<p><strong>Justificativa:</strong> [2-4 frases factuais baseadas nas seções acima — cite explicitamente
-quais surpresas de cobrança e flags justificam a classificação. Não introduza informação que não esteja no JSON.]</p>
+# REGRAS DE FORMATAÇÃO
 
-# CRITÉRIOS DE CLASSIFICAÇÃO (use literalmente)
-
-Apenas **surpresas de cobrança** (cobrado > anunciado) contam como sinal de golpe.
-"Possível erro de coleta" (cobrado < anunciado) NÃO conta.
-
-- **Legítimo**: sem surpresas de cobrança E sem flags de risco.
-- **Suspeito**: 1-2 flags de risco OU surpresa de cobrança < $5 em qualquer etapa.
-- **Golpe Provável**: ≥3 flags de risco OU surpresa de cobrança ≥ $5 em qualquer etapa OU
-  flag de `recorrencia` (autoship/subscription) detectada."""
+- HTML puro (sem markdown, sem <html>/<head>/<body>).
+- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM EXATAMENTE
+  como recebidos — não reescreva tabelas nem reordene colunas.
+- Use <section>, <h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>, <code> nas suas seções.
+- Português brasileiro, registro técnico mas legível.
+- Pode usar adjetivos quando justificados por dados — não seja artificialmente seco.
+  "Padrão clássico de funil de suplemento black hat" é OK se há evidências. "Choca"
+  ou "incrível" não.
+- Cite valores específicos sempre que possível: preços, IDs, contagens, hostnames.
+- O leitor vai LER o relatório inteiro — não tente economizar palavras."""
 
 
 app = Flask(__name__)
@@ -1145,23 +1117,477 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Renderização determinística de HTML das seções factuais
+# ---------------------------------------------------------------------------
+#
+# Estratégia: Python gera HTML idêntico toda vez para tabelas/mapas/listas
+# (dados crus, sem interpretação). Claude recebe esses blocos prontos no
+# user message + JSON cru, e foca em produzir narrativa profunda nas seções
+# interpretativas. Reduz variação dos fatos e libera contexto cognitivo
+# para análise.
+
+def _esc(text) -> str:
+    """HTML-escape preservando 'None' → '—'."""
+    if text is None or text == "":
+        return "—"
+    return html.escape(str(text))
+
+
+def _link(url: str | None) -> str:
+    """Renderiza <a> com URL completa como texto, ou '—' se None."""
+    if not url:
+        return "—"
+    safe = html.escape(url, quote=True)
+    return f'<a href="{safe}" target="_blank" rel="noopener">{html.escape(url)}</a>'
+
+
+def _fmt_usd(value) -> str:
+    if value is None:
+        return "—"
+    try:
+        return f"${float(value):,.2f}"
+    except (TypeError, ValueError):
+        return _esc(value)
+
+
+def render_validation_html(funnel_data: dict) -> str:
+    """Bloco: validação do funil (4 bullets de coerência)."""
+    coh = funnel_data.get("funnel_coherence") or {}
+    inp = funnel_data.get("input_parsed") or {}
+
+    def yn(value: bool, ok_label: str, bad_label: str) -> str:
+        return (
+            f'<span style="color:#059669;font-weight:600">✓ Sim</span> — {ok_label}'
+            if value
+            else f'<span style="color:#dc2626;font-weight:600">✗ Não</span> — {bad_label}'
+        )
+
+    families = coh.get("product_families_seen") or []
+    accounts = coh.get("account_ids_seen") or []
+    issues = coh.get("step_chain_issues") or []
+
+    return f"""
+<h2>Validação do funil</h2>
+<table>
+  <thead><tr><th style="width:35%">Verificação</th><th>Resultado</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Checkout BuyGoods válido</strong></td>
+      <td>{yn(
+          bool(inp.get("is_buygoods_checkout")),
+          f'<code>{_esc(inp.get("product_codename"))}</code> em <code>account_id={_esc(inp.get("account_id"))}</code>',
+          "URL de entrada não é checkout BuyGoods (caso anômalo — sistema rejeita na entrada)",
+      )}</td>
+    </tr>
+    <tr>
+      <td><strong>Mesma família de produto em todas as etapas</strong></td>
+      <td>{yn(
+          bool(coh.get("consistent_product_family")),
+          f'Família única: <code>{_esc(families[0]) if families else "—"}</code>',
+          f'Múltiplas famílias detectadas: {", ".join(f"<code>{_esc(f)}</code>" for f in families)}',
+      )}</td>
+    </tr>
+    <tr>
+      <td><strong>Mesmo account_id BuyGoods em todas as etapas</strong></td>
+      <td>{yn(
+          bool(coh.get("consistent_account_id")),
+          f'<code>{_esc(accounts[0]) if accounts else "—"}</code>',
+          f'Múltiplos accounts: {", ".join(f"<code>{_esc(a)}</code>" for a in accounts)}',
+      )}</td>
+    </tr>
+    <tr>
+      <td><strong>Cadeia de aceitar/recusar consistente</strong></td>
+      <td>{yn(
+          bool(coh.get("step_chain_valid")),
+          "Todos os links são URLs HTTP(S) válidas",
+          f'{len(issues)} problema(s): {"; ".join(_esc(i) for i in issues[:3])}',
+      )}</td>
+    </tr>
+  </tbody>
+</table>
+<p style="font-size:0.85rem;color:#6b7280">
+Inconsistências nesta seção indicam que o funil pode estar incompleto ou que
+upsells de produtos diferentes foram misturados. As demais seções continuam
+válidas, mas a interpretação deve considerar esse contexto.
+</p>
+""".strip()
+
+
+def render_funnel_map_html(funnel_data: dict) -> str:
+    """Bloco: mapa do funil em árvore (uma <ul> por etapa com 3 links)."""
+    items = []
+    for step in funnel_data.get("steps") or []:
+        label = _esc(step.get("step"))
+        title = _esc(step.get("title"))
+        codename = step.get("product_codename")
+        codename_html = f' <code>{_esc(codename)}</code>' if codename else ""
+        items.append(f"""
+  <li>
+    <strong>{label} — {title}</strong>{codename_html}<br>
+    <span style="color:#6b7280">Página:</span> {_link(step.get("page_url"))}<br>
+    <span style="color:#059669">Aceitar:</span> {_link(step.get("accept_url"))}<br>
+    <span style="color:#dc2626">Recusar:</span> {_link(step.get("decline_url"))}
+  </li>""")
+    if not items:
+        items = ["<li>Nenhuma etapa mapeada.</li>"]
+    return f"""
+<h2>Mapa do funil</h2>
+<ul class="funnel-tree">{"".join(items)}
+</ul>
+""".strip()
+
+
+def render_prices_html(funnel_data: dict) -> str:
+    """Bloco: tabela preços anunciado vs cobrado + lista de discrepâncias."""
+    rows = []
+    discrepancies = []
+    rechecks = []
+
+    for step in funnel_data.get("steps") or []:
+        label = _esc(step.get("step"))
+        advertised = step.get("advertised_price_usd")
+        fb = step.get("fallback_check") or {}
+        real = fb.get("real_price_usd")
+        anchors = step.get("anchor_prices_usd") or []
+        anchors_str = ", ".join(_fmt_usd(a) for a in anchors) if anchors else "—"
+
+        # Status
+        if advertised is None or real is None:
+            status = '<span style="color:#6b7280">— (dados incompletos)</span>'
+        else:
+            diff = real - advertised
+            if abs(diff) <= 0.50:
+                status = '<span style="color:#059669">OK (valores batem)</span>'
+            elif diff > 0:
+                status = (
+                    f'<span style="color:#dc2626;font-weight:600">Surpresa de cobrança</span> '
+                    f'(+{_fmt_usd(diff)})'
+                )
+                discrepancies.append(
+                    f'<li><strong>{label}:</strong> anunciado {_fmt_usd(advertised)}, '
+                    f'cobrado {_fmt_usd(real)} — cliente paga <strong>{_fmt_usd(diff)} a mais</strong> '
+                    f'que o anunciado.</li>'
+                )
+            else:
+                # cobrado < anunciado — improvável, verificar price_recheck
+                recheck = step.get("price_recheck") or {}
+                if recheck.get("corrected"):
+                    status = '<span style="color:#059669">Corrigido na 2ª coleta</span>'
+                elif recheck.get("confirmed"):
+                    status = '<span style="color:#f59e0b">Confirmado (raro)</span>'
+                    discrepancies.append(
+                        f'<li><strong>{label}:</strong> cobrado <em>menor</em> que anunciado '
+                        f'({_fmt_usd(real)} vs {_fmt_usd(advertised)}). Duas coletas '
+                        f'independentes bateram — provável desconto promocional, '
+                        f'<strong>não</strong> é sinal de golpe.</li>'
+                    )
+                else:
+                    status = '<span style="color:#6b7280">Verificação inconclusiva</span>'
+                    rechecks.append(
+                        f'<li><strong>{label}:</strong> 1ª coleta anunciado {_fmt_usd(recheck.get("first_advertised_usd"))} / '
+                        f'cobrado {_fmt_usd(recheck.get("first_real_usd"))}; 2ª coleta divergiu '
+                        f'({_fmt_usd(recheck.get("second_advertised_usd"))} / {_fmt_usd(recheck.get("second_real_usd"))}). '
+                        f'Confira manualmente em {_link(step.get("page_url"))}.</li>'
+                    )
+
+        rows.append(f"""
+    <tr>
+      <td>{label}</td>
+      <td>{_link(step.get("page_url"))}</td>
+      <td>{_fmt_usd(advertised)}</td>
+      <td>{_fmt_usd(real)}</td>
+      <td style="color:#6b7280">{anchors_str}</td>
+      <td>{status}</td>
+    </tr>""")
+
+    if not rows:
+        rows = ['<tr><td colspan="6">Nenhuma etapa coletada.</td></tr>']
+
+    disc_html = (
+        f"<ul>{''.join(discrepancies)}</ul>"
+        if discrepancies
+        else "<p>Nenhuma surpresa de cobrança detectada.</p>"
+    )
+    recheck_html = (
+        f"<h3>Verificações inconclusivas</h3><ul>{''.join(rechecks)}</ul>"
+        if rechecks
+        else ""
+    )
+
+    return f"""
+<h2>Preços e cobrança</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Etapa</th><th>Página</th><th>Anunciado</th>
+      <th>Cobrado</th><th>Âncoras riscadas</th><th>Status</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(rows)}
+  </tbody>
+</table>
+<p style="font-size:0.85rem;color:#6b7280">
+Âncoras riscadas são preços apresentados como "valor original" ou cortados visualmente
+— servem apenas para ancorar percepção, não são o preço cobrado.
+</p>
+
+<h3>Discrepâncias de cobrança</h3>
+{disc_html}
+{recheck_html}
+""".strip()
+
+
+def render_risk_flags_html(funnel_data: dict) -> str:
+    """Bloco: flags textuais agregadas por categoria + etapa."""
+    by_category: dict[str, list[tuple[str, list[str]]]] = {}
+    for step in funnel_data.get("steps") or []:
+        flags = step.get("risk_flags") or {}
+        for cat, keywords in flags.items():
+            by_category.setdefault(cat, []).append((step.get("step", "?"), keywords))
+
+    if not by_category:
+        return (
+            "<h2>Flags de risco textuais</h2>\n"
+            "<p>Nenhuma flag de risco textual identificada nas etapas coletadas.</p>"
+        )
+
+    category_labels = {
+        "recorrencia": "Cobrança recorrente (autoship, subscription)",
+        "celebridades": "Uso de celebridades ou médicos famosos",
+        "urgencia_falsa": "Pressão psicológica e urgência falsa",
+    }
+
+    items = []
+    for cat, hits in by_category.items():
+        label = category_labels.get(cat, cat)
+        steps_html = "".join(
+            f'<li>{_esc(step_label)}: '
+            f'{", ".join(f"<code>{_esc(k)}</code>" for k in keywords)}'
+            f'</li>'
+            for step_label, keywords in hits
+        )
+        items.append(
+            f"<li><strong>{html.escape(label)}</strong>"
+            f"<ul>{steps_html}</ul></li>"
+        )
+
+    return f"""
+<h2>Flags de risco textuais</h2>
+<ul>{"".join(items)}
+</ul>
+""".strip()
+
+
+def render_cloaking_dom_html(funnel_data: dict) -> str:
+    """Bloco: cloaking probe + DOM signals consolidados por etapa."""
+    steps = funnel_data.get("steps") or []
+    if not steps:
+        return ""
+
+    # Agregação
+    cloaking_count = 0
+    all_copy_classes: set[str] = set()
+    all_players: set[str] = set()
+    all_external_scripts: set[str] = set()
+    all_iframes: set[str] = set()
+    all_exfil: set[str] = set()
+    total_hidden = 0
+    mutation_obs_steps: list[str] = []
+    silent_beacons_total = 0
+    keepalive_total = 0
+
+    per_step_rows = []
+
+    for step in steps:
+        label = _esc(step.get("step"))
+        ds = step.get("dom_signals") or {}
+        cp = step.get("cloaking_probe") or {}
+        ev = cp.get("evidence") or {}
+
+        copy_classes = set(ds.get("copy_variant_classes") or [])
+        copy_classes.update(ev.get("copy_classes_in_clean") or [])
+        copy_classes.update(ev.get("copy_classes_in_buyer") or [])
+        all_copy_classes.update(copy_classes)
+
+        players = set(ds.get("converteai_player_ids") or [])
+        players.update(ev.get("vturb_players_only_in_clean") or [])
+        players.update(ev.get("vturb_players_only_in_buyer") or [])
+        all_players.update(players)
+
+        all_external_scripts.update(ds.get("scripts_external") or [])
+        all_iframes.update(ds.get("iframes_external") or [])
+        all_exfil.update(ds.get("exfil_endpoints_detected") or [])
+
+        total_hidden += int(ds.get("hidden_elements_count") or 0)
+        silent_beacons_total += int(ds.get("silent_beacon_calls") or 0)
+        keepalive_total += int(ds.get("keepalive_fetch_calls") or 0)
+
+        if ds.get("mutation_observer_detected"):
+            mutation_obs_steps.append(step.get("step", "?"))
+
+        if cp.get("is_cloaking_likely"):
+            cloaking_count += 1
+
+        # Linha por etapa
+        cloaking_cell = (
+            '<span style="color:#dc2626;font-weight:600">Sim</span>'
+            if cp.get("is_cloaking_likely")
+            else '<span style="color:#059669">Não</span>'
+        )
+        per_step_rows.append(f"""
+    <tr>
+      <td>{label}</td>
+      <td>{cloaking_cell}</td>
+      <td>{_esc(ev.get("html_delta_pct", "—"))}%</td>
+      <td>{len(ds.get("scripts_external") or [])}</td>
+      <td>{int(ds.get("hidden_elements_count") or 0)}</td>
+      <td>{"Sim" if ds.get("mutation_observer_detected") else "Não"}</td>
+      <td>{len(ds.get("converteai_player_ids") or [])}</td>
+    </tr>""")
+
+    # Cards agregados
+    def card(title: str, value: str, color: str = "#111827") -> str:
+        return (
+            f'<div style="flex:1;min-width:160px;background:#f9fafb;border:1px solid #e5e7eb;'
+            f'border-radius:8px;padding:12px 14px">'
+            f'<div style="font-size:0.75rem;color:#6b7280;text-transform:uppercase;'
+            f'letter-spacing:0.05em;margin-bottom:4px">{html.escape(title)}</div>'
+            f'<div style="font-size:1.3rem;font-weight:700;color:{color}">{value}</div>'
+            f'</div>'
+        )
+
+    cards = f"""
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
+  {card("Etapas com cloaking", f"{cloaking_count} / {len(steps)}",
+        "#dc2626" if cloaking_count else "#059669")}
+  {card("Classes copy-*", str(len(all_copy_classes)),
+        "#dc2626" if all_copy_classes else "#059669")}
+  {card("Players VTurb distintos", str(len(all_players)),
+        "#f59e0b" if len(all_players) > 1 else "#111827")}
+  {card("Elementos ocultos (total)", str(total_hidden))}
+  {card("Iframes externos", str(len(all_iframes)))}
+  {card("Endpoints de coleta", str(len(all_exfil)),
+        "#dc2626" if all_exfil else "#059669")}
+</div>
+""".strip()
+
+    # Listas detalhadas (só quando há conteúdo)
+    detail_blocks = []
+
+    if all_copy_classes:
+        detail_blocks.append(
+            f"<h3>Classes copy black/white detectadas</h3>"
+            f"<p>{', '.join(f'<code>{_esc(c)}</code>' for c in sorted(all_copy_classes))}</p>"
+        )
+
+    if all_players:
+        detail_blocks.append(
+            f"<h3>Players de vídeo dinâmicos (VTurb/Converteai)</h3>"
+            f"<ul>{''.join(f'<li><code>{_esc(p)}</code></li>' for p in sorted(all_players))}</ul>"
+        )
+
+    if mutation_obs_steps:
+        detail_blocks.append(
+            f"<h3>MutationObserver detectado em</h3>"
+            f"<p>{', '.join(_esc(s) for s in mutation_obs_steps)} — sinal de remoção/injeção "
+            f"dinâmica de scripts ou elementos.</p>"
+        )
+
+    if all_iframes:
+        detail_blocks.append(
+            f"<h3>Iframes externos</h3>"
+            f"<ul>{''.join(f'<li>{_link(u)}</li>' for u in sorted(all_iframes)[:15])}</ul>"
+        )
+
+    if all_exfil or silent_beacons_total or keepalive_total:
+        endpoints_html = (
+            f"<p>Endpoints detectados: "
+            f"{', '.join(f'<code>{_esc(e)}</code>' for e in sorted(all_exfil))}</p>"
+            if all_exfil else ""
+        )
+        calls_html = (
+            f"<p>Chamadas silenciosas: <strong>{silent_beacons_total}</strong> sendBeacon, "
+            f"<strong>{keepalive_total}</strong> fetch keepalive.</p>"
+            if (silent_beacons_total or keepalive_total) else ""
+        )
+        detail_blocks.append(
+            f"<h3>Endpoints de coleta silenciosa</h3>{endpoints_html}{calls_html}"
+        )
+
+    return f"""
+<h2>Cloaking e DOM dinâmico</h2>
+{cards}
+<table>
+  <thead>
+    <tr>
+      <th>Etapa</th><th>Cloaking provável?</th><th>HTML delta</th>
+      <th>Scripts ext.</th><th>Elementos ocultos</th>
+      <th>MutationObserver</th><th>Players VTurb</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(per_step_rows)}
+  </tbody>
+</table>
+{"".join(detail_blocks)}
+""".strip()
+
+
+def render_factual_blocks(funnel_data: dict) -> dict:
+    """Renderiza todos os blocos factuais e retorna como dict para o prompt."""
+    return {
+        "validation_html": render_validation_html(funnel_data),
+        "funnel_map_html": render_funnel_map_html(funnel_data),
+        "prices_html": render_prices_html(funnel_data),
+        "risk_flags_html": render_risk_flags_html(funnel_data),
+        "cloaking_dom_html": render_cloaking_dom_html(funnel_data),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Geração do relatório via Anthropic
 # ---------------------------------------------------------------------------
 
 def generate_report(funnel_data: dict) -> str:
-    """Chama a API Anthropic uma única vez com todos os dados coletados."""
+    """Gera o relatório.
+
+    Estratégia híbrida:
+      1. Python renderiza HTML determinístico das 5 seções factuais (tabelas, mapas).
+      2. Claude recebe esses blocos + JSON cru e produz narrativa profunda intercalada
+         (resumo, análises por seção, insights cruzados, veredicto, recomendações).
+
+    Resultado: fatos imutáveis entre execuções + análise extensa e detalhada.
+    """
     client = Anthropic(api_key=ANTHROPIC_API_KEY)
+    blocks = render_factual_blocks(funnel_data)
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     user_message = (
-        "Dados estruturados do funil coletados por scraping. "
-        "Preencha o template do system prompt usando EXCLUSIVAMENTE estes dados.\n\n"
+        "Os 5 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
+        "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
+        "cru ao final como fonte de verdade para a parte interpretativa (resumo, "
+        "análises, insights, veredicto, recomendações).\n\n"
+        "<<<VALIDATION>>>\n"
+        f"{blocks['validation_html']}\n"
+        "<<</VALIDATION>>>\n\n"
+        "<<<FUNNEL_MAP>>>\n"
+        f"{blocks['funnel_map_html']}\n"
+        "<<</FUNNEL_MAP>>>\n\n"
+        "<<<PRICES>>>\n"
+        f"{blocks['prices_html']}\n"
+        "<<</PRICES>>>\n\n"
+        "<<<RISK_FLAGS>>>\n"
+        f"{blocks['risk_flags_html']}\n"
+        "<<</RISK_FLAGS>>>\n\n"
+        "<<<CLOAKING_DOM>>>\n"
+        f"{blocks['cloaking_dom_html']}\n"
+        "<<</CLOAKING_DOM>>>\n\n"
+        "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
         f"```json\n{payload}\n```"
     )
 
     response = client.messages.create(
         model=CLAUDE_MODEL,
-        max_tokens=4096,
+        max_tokens=16384,  # aumentado: relatório agora tem narrativa extensa em ~9 seções
         temperature=0,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_message}],
