@@ -172,6 +172,59 @@ servem apenas para ancorar percepção, não são o preço cobrado.
        Se nenhuma flag em nenhuma etapa, escreva: <li>Nenhuma flag de risco identificada.</li> -->
 </ul>
 
+<h2>Sinais de cloaking e DOM dinâmico</h2>
+<ul>
+  <!-- Use os campos `dom_signals` e `cloaking_probe` de cada etapa.
+       Para cada um dos 7 bullets abaixo, decida com base nos dados:
+
+       1) <strong>Variação A/B condicional (cloaking probe):</strong>
+          - Se ALGUMA etapa tem `cloaking_probe.is_cloaking_likely == true`:
+            "Detectado em [N] etapa(s)." — em seguida, em 1-2 linhas, cite a evidência
+            mais forte da etapa de maior delta (html_delta_pct, players só p/ comprador,
+            scripts injetados condicionalmente). Use `cloaking_probe.evidence`.
+          - Caso contrário: "Não detectado (visitas com e sem parâmetros de comprador
+            produziram conteúdo equivalente)."
+
+       2) <strong>Classes copy black/white (.copyb/.copyw):</strong>
+          - Se ALGUMA etapa tem `dom_signals.copy_variant_classes` não-vazio OU
+            `cloaking_probe.evidence.copy_classes_in_*` não-vazio:
+            "Detectadas: [lista de classes]" — sinal forte de design preparado para
+            servir Copy Black (compradores) vs Copy White (revisores).
+          - Caso contrário: "Não detectadas."
+
+       3) <strong>MutationObserver removendo conteúdo:</strong>
+          - Se ALGUMA etapa tem `dom_signals.mutation_observer_detected == true`:
+            "Detectado em [N] etapa(s) — sinal de remoção dinâmica de scripts/elementos."
+          - Caso contrário: "Não detectado."
+
+       4) <strong>Players de vídeo dinâmicos (VTurb/Converteai):</strong>
+          - Some IDs em `dom_signals.converteai_player_ids` de TODAS as etapas (set).
+          - Se >1 ID distinto detectado: "Múltiplos players ([N] IDs distintos): [lista
+            primeiros 3]" — indica vídeo personalizado por produto/parâmetro.
+          - Se 1 ID: "Player único detectado: [id]."
+          - Se 0: "Nenhum player Converteai/VTurb detectado."
+
+       5) <strong>Elementos ocultos por condição:</strong>
+          - Somar `dom_signals.hidden_elements_count` por etapa. Se total >0:
+            "[N] elementos ocultos no total (style display:none ou visibility:hidden) —
+            podem ser conteúdo ativado condicionalmente."
+          - Caso contrário: "Nenhum elemento ocultado por style detectado."
+
+       6) <strong>Iframes externos:</strong>
+          - Listar union de `dom_signals.iframes_external` de todas as etapas.
+          - "[Lista de hostnames únicos]" ou "Nenhum iframe externo detectado."
+
+       7) <strong>Endpoints de coleta silenciosa (fingerprinting):</strong>
+          - Listar `dom_signals.exfil_endpoints_detected` (union de etapas) +
+            menção a `silent_beacon_calls`/`keepalive_fetch_calls` se >0.
+          - "Detectado: [endpoints]" ou "Nenhum endpoint de coleta silenciosa identificado."
+
+       IMPORTANTE: estes sinais são INDÍCIOS, não escalada automática do veredicto.
+       Continue classificando o veredicto apenas com base em surpresa de cobrança +
+       flags textuais. Cloaking + DOM dinâmico vão como contexto agravante na
+       seção Insights e na Justificativa do veredicto. -->
+</ul>
+
 <h2>Insights da análise</h2>
 <p>
   <!-- ESTA é a única seção onde você tem liberdade interpretativa. Traga 2-4 parágrafos
@@ -505,6 +558,223 @@ def extract_prices_structured(page) -> dict:
     }
 
 
+# JS que extrai sinais estruturais do DOM relevantes para detecção de
+# cloaking, dark patterns e fingerprinting. Tudo lido do estado atual da
+# página (após networkidle) — não simula interação.
+EXTRACT_DOM_SIGNALS_JS = r"""
+() => {
+    const allScripts = Array.from(document.querySelectorAll("script"));
+    const inlineScripts = allScripts.filter(s => !s.src);
+    const externalScripts = allScripts.filter(s => s.src).map(s => s.src);
+
+    // Combinamos texto de scripts inline + HTML cru para grep de sinais
+    const inlineJoined = inlineScripts.map(s => s.textContent || "").join("\n");
+    const docHtml = document.documentElement.outerHTML || "";
+
+    // MutationObserver: regex direto no JS inline (sinal forte de cloaking ativo)
+    const mutationObserverDetected =
+        /\bMutationObserver\s*\(/.test(inlineJoined) ||
+        /new\s+MutationObserver/.test(inlineJoined);
+
+    // Classes copy-* (Copy Black / Copy White): qualquer elemento com class
+    // começando em "copy" seguido de 1 letra (copyb, copyw, copya, etc.)
+    const copyClasses = new Set();
+    document.querySelectorAll("[class]").forEach(el => {
+        (el.className && el.className.split ? el.className.split(/\s+/) : [])
+            .forEach(c => {
+                if (/^copy[a-z]$/i.test(c)) copyClasses.add(c.toLowerCase());
+            });
+    });
+
+    // Players VTurb / Converteai: tags vturb-smartplayer + IDs nos scripts
+    const vturbTags = Array.from(document.querySelectorAll("vturb-smartplayer"))
+        .map(el => el.id || el.getAttribute("data-vid") || "");
+    const playerIdMatches = (inlineJoined + " " + docHtml)
+        .match(/vid-[a-f0-9]{20,}/g) || [];
+    const converteaiUrlMatches = externalScripts
+        .filter(s => /converteai\.net|vturb/i.test(s));
+
+    // Elementos com display:none / visibility:hidden via style atribuído
+    // OU classes que claramente escondem. Mais barato que computar style real.
+    let hiddenCount = 0;
+    document.querySelectorAll("[style]").forEach(el => {
+        const s = (el.getAttribute("style") || "").toLowerCase();
+        if (s.includes("display:none") || s.includes("display: none") ||
+            s.includes("visibility:hidden") || s.includes("visibility: hidden")) {
+            hiddenCount += 1;
+        }
+    });
+
+    // Endpoints suspeitos referenciados em scripts inline.
+    // Sinais de fingerprinting/coleta silenciosa estilo /_edge/collect.php.
+    const exfilEndpoints = [];
+    [/_edge\/[a-z]+\.php/gi, /\/collect(?:\.php)?\b/gi, /\/fingerprint\b/gi].forEach(rx => {
+        const m = inlineJoined.match(rx) || [];
+        m.forEach(x => exfilEndpoints.push(x));
+    });
+
+    // Heurística adicional: scripts inline usando fetch/sendBeacon com payload
+    const silentBeaconHits = (inlineJoined.match(/\b(?:sendBeacon|navigator\.sendBeacon)\b/g) || []).length;
+    const keepaliveFetchHits = (inlineJoined.match(/keepalive\s*:\s*true/g) || []).length;
+
+    return {
+        scripts_inline_count: inlineScripts.length,
+        scripts_external: externalScripts.slice(0, 50),  // limite p/ payload
+        scripts_external_count: externalScripts.length,
+        mutation_observer_detected: mutationObserverDetected,
+        copy_variant_classes: Array.from(copyClasses),
+        converteai_player_tags: vturbTags,
+        converteai_player_ids: Array.from(new Set(playerIdMatches)).slice(0, 20),
+        converteai_external_urls: converteaiUrlMatches,
+        hidden_elements_count: hiddenCount,
+        exfil_endpoints_detected: Array.from(new Set(exfilEndpoints)),
+        silent_beacon_calls: silentBeaconHits,
+        keepalive_fetch_calls: keepaliveFetchHits,
+        html_size_bytes: docHtml.length,
+    };
+}
+"""
+
+
+def extract_dom_signals(page) -> dict:
+    """Coleta sinais estruturais do DOM (cloaking, dark patterns, fingerprinting).
+
+    Captura sinais de presença passivos (o que está no HTML/JS após networkidle).
+    Não navega, não interage — só inspeciona. Para detecção ativa de cloaking, ver
+    `cloaking_probe`.
+    """
+    try:
+        signals = page.evaluate(EXTRACT_DOM_SIGNALS_JS) or {}
+    except Exception as exc:
+        return {"error": f"erro ao extrair DOM signals: {exc}"}
+
+    # Iframes externos (page.frames inclui o frame principal — filtrar)
+    try:
+        page_host = (urlparse(page.url).netloc or "").lower()
+        external_iframes = []
+        for frame in page.frames:
+            if frame == page.main_frame:
+                continue
+            frame_host = (urlparse(frame.url).netloc or "").lower()
+            if frame_host and frame_host != page_host:
+                external_iframes.append(frame.url)
+        signals["iframes_external"] = external_iframes[:20]
+        signals["iframes_external_count"] = len(external_iframes)
+    except Exception:
+        signals["iframes_external"] = []
+        signals["iframes_external_count"] = 0
+
+    return signals
+
+
+def cloaking_probe(browser_context, page_url: str) -> dict:
+    """Visita a página duas vezes e compara para detectar cloaking ativo.
+
+    Visita A: limpa, sem parâmetros (perspectiva de bot/revisor)
+    Visita B: com parâmetros típicos de comprador real
+        (?order_id_global=TESTGLOBAL&sub15=-active&item=PROBE)
+
+    Compara HTML size, scripts externos, classes .copy*, IDs de player.
+    Diferença material = cloaking provável.
+    """
+    def probe_visit(url: str) -> dict:
+        page = browser_context.new_page()
+        try:
+            page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
+            page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+            signals = extract_dom_signals(page) or {}
+            signals["loaded"] = True
+            signals["final_url"] = page.url
+            return signals
+        except PlaywrightTimeout:
+            return {"loaded": False, "error": "timeout"}
+        except Exception as exc:
+            return {"loaded": False, "error": f"erro: {exc}"}
+        finally:
+            page.close()
+
+    # Visita A: URL "limpa" (remove query string inteira para garantir perspectiva
+    # de revisor — sem item, sem order_id_global, sem sub15)
+    parsed = urlparse(page_url)
+    clean_url = parsed._replace(query="").geturl()
+    signals_a = probe_visit(clean_url)
+
+    # Visita B: parâmetros plausíveis de comprador real
+    buyer_params = {
+        "order_id_global": "TESTGLOBAL",
+        "sub15": "-active",
+        "item": "PROBE",
+    }
+    existing = parse_qs(parsed.query)
+    for key, value in buyer_params.items():
+        existing.setdefault(key, [value])
+    flat = {k: v[0] for k, v in existing.items()}
+    buyer_url = parsed._replace(query=urlencode(flat)).geturl()
+    signals_b = probe_visit(buyer_url)
+
+    if not (signals_a.get("loaded") and signals_b.get("loaded")):
+        return {
+            "is_cloaking_likely": False,
+            "evidence": {},
+            "clean_url": clean_url,
+            "buyer_url": buyer_url,
+            "signals_a": signals_a,
+            "signals_b": signals_b,
+            "error": "Uma das visitas falhou — comparação inconclusiva.",
+        }
+
+    # Comparações
+    set_scripts_a = set(signals_a.get("scripts_external", []))
+    set_scripts_b = set(signals_b.get("scripts_external", []))
+    scripts_only_in_a = sorted(set_scripts_a - set_scripts_b)
+    scripts_only_in_b = sorted(set_scripts_b - set_scripts_a)
+
+    set_players_a = set(signals_a.get("converteai_player_ids", []))
+    set_players_b = set(signals_b.get("converteai_player_ids", []))
+    players_only_in_a = sorted(set_players_a - set_players_b)
+    players_only_in_b = sorted(set_players_b - set_players_a)
+
+    set_classes_a = set(signals_a.get("copy_variant_classes", []))
+    set_classes_b = set(signals_b.get("copy_variant_classes", []))
+
+    html_a = signals_a.get("html_size_bytes", 0)
+    html_b = signals_b.get("html_size_bytes", 0)
+    html_delta = abs(html_a - html_b)
+    html_delta_pct = (html_delta / max(html_a, html_b, 1)) * 100
+
+    # Heurística de "cloaking provável":
+    # - Players VTurb diferentes entre as visitas (forte indício)
+    # - OU scripts externos divergem em ≥3 URLs (provável injeção condicional)
+    # - OU classes copy-* presentes (indício de design preparado para cloaking)
+    # - OU HTML size difere em mais de 10% (conteúdo materialmente distinto)
+    is_cloaking_likely = bool(
+        players_only_in_a or players_only_in_b
+        or len(scripts_only_in_a) + len(scripts_only_in_b) >= 3
+        or set_classes_a or set_classes_b
+        or html_delta_pct > 10
+    )
+
+    return {
+        "is_cloaking_likely": is_cloaking_likely,
+        "clean_url": clean_url,
+        "buyer_url": buyer_url,
+        "evidence": {
+            "html_size_a": html_a,
+            "html_size_b": html_b,
+            "html_delta_bytes": html_delta,
+            "html_delta_pct": round(html_delta_pct, 2),
+            "scripts_only_in_clean": scripts_only_in_a[:10],
+            "scripts_only_in_buyer": scripts_only_in_b[:10],
+            "vturb_players_only_in_clean": players_only_in_a,
+            "vturb_players_only_in_buyer": players_only_in_b,
+            "copy_classes_in_clean": sorted(set_classes_a),
+            "copy_classes_in_buyer": sorted(set_classes_b),
+            "mutation_observer_in_clean": signals_a.get("mutation_observer_detected"),
+            "mutation_observer_in_buyer": signals_b.get("mutation_observer_detected"),
+        },
+    }
+
+
 def detect_risk_flags(text: str) -> dict[str, list[str]]:
     """Identifica keywords de risco no texto da página."""
     lowered = (text or "").lower()
@@ -698,6 +968,7 @@ def scrape_step(browser_context, url: str, step_label: str,
 
         parsed_url = parse_buygoods_url(page.url)
         price_data = extract_prices_structured(page)
+        dom_signals = extract_dom_signals(page)
         links = collect_buygoods_links(page)
         risk = detect_risk_flags(body_text)
 
@@ -724,6 +995,7 @@ def scrape_step(browser_context, url: str, step_label: str,
             "accept_url": links["accept"],
             "decline_url": links["decline"],
             "risk_flags": risk,
+            "dom_signals": dom_signals,
             "text_excerpt": body_text[:1500],
         })
         return step_data
@@ -806,6 +1078,18 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                     status(f"  └ Capturando preço real (fallback de checkout)...")
                     step["fallback_check"] = fetch_fallback_real_price(
                         context, step["accept_url"]
+                    )
+
+                # Cloaking probe: 2 visitas comparadas (limpa vs com parâmetros de comprador).
+                # Decisão de produto: sempre, em todas as etapas (+ ~3s/etapa aceito).
+                status(f"  └ Cloaking probe (2 visitas comparadas)...")
+                step["cloaking_probe"] = cloaking_probe(context, step["page_url"])
+                if step["cloaking_probe"].get("is_cloaking_likely"):
+                    ev = step["cloaking_probe"].get("evidence", {})
+                    status(
+                        f"    └ Cloaking provável detectado "
+                        f"(HTML delta {ev.get('html_delta_pct', '?')}%, "
+                        f"{len(ev.get('vturb_players_only_in_buyer', []))} player(s) só p/ comprador)."
                     )
 
                 if needs_price_recheck(step):
