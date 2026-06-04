@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Funnel Analyzer — BuyGoods</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .report-content h2 { font-size: 1.5rem; font-weight: 700; margin-top: 1.5rem; margin-bottom: 0.75rem; color: #1f2937; }
+        .report-content h3 { font-size: 1.15rem; font-weight: 600; margin-top: 1rem; margin-bottom: 0.5rem; color: #374151; }
+        .report-content p  { margin-bottom: 0.75rem; line-height: 1.6; color: #374151; }
+        .report-content ul { list-style: disc; padding-left: 1.5rem; margin-bottom: 0.75rem; color: #374151; }
+        .report-content table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
+        .report-content th, .report-content td { border: 1px solid #e5e7eb; padding: 0.5rem 0.75rem; text-align: left; }
+        .report-content th { background: #f3f4f6; font-weight: 600; }
+        .report-content strong { color: #111827; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+    <div class="max-w-4xl mx-auto px-4 py-10">
+        <header class="mb-8">
+            <h1 class="text-3xl font-bold text-slate-900">Funnel Analyzer</h1>
+            <p class="text-slate-600 mt-1">Cole uma URL de checkout BuyGoods para mapear o funil e detectar discrepâncias.</p>
+        </header>
+
+        <section class="bg-white rounded-lg shadow-sm border border-slate-200 p-6 mb-6">
+            <label for="url-input" class="block text-sm font-medium text-slate-700 mb-2">
+                URL do checkout BuyGoods
+            </label>
+            <input
+                id="url-input"
+                type="url"
+                placeholder="https://buygoods.com/secure/checkout.html?account_id=..."
+                class="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+            />
+            <button
+                id="analyze-btn"
+                class="mt-3 w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
+            >
+                Analisar Funil
+            </button>
+        </section>
+
+        <section id="status-section" class="hidden bg-white rounded-lg shadow-sm border border-slate-200 p-6 mb-6">
+            <h2 class="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
+                <span class="inline-block w-2 h-2 bg-blue-500 rounded-full animate-pulse"></span>
+                Status
+            </h2>
+            <ul id="status-log" class="space-y-1 text-sm text-slate-600 font-mono"></ul>
+        </section>
+
+        <section id="error-section" class="hidden bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
+            <p class="text-red-700 text-sm" id="error-message"></p>
+        </section>
+
+        <section id="report-section" class="hidden bg-white rounded-lg shadow-sm border border-slate-200 p-8">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-xl font-bold text-slate-900">Relatório</h2>
+                <span id="steps-meta" class="text-xs text-slate-500"></span>
+            </div>
+            <div id="report-content" class="report-content"></div>
+        </section>
+    </div>
+
+<script>
+    const $ = (id) => document.getElementById(id);
+    const urlInput = $("url-input");
+    const btn = $("analyze-btn");
+    const statusSection = $("status-section");
+    const statusLog = $("status-log");
+    const errorSection = $("error-section");
+    const errorMessage = $("error-message");
+    const reportSection = $("report-section");
+    const reportContent = $("report-content");
+    const stepsMeta = $("steps-meta");
+
+    function appendStatus(text) {
+        const li = document.createElement("li");
+        li.textContent = text;
+        statusLog.appendChild(li);
+        statusSection.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+
+    function showError(msg) {
+        errorMessage.textContent = msg;
+        errorSection.classList.remove("hidden");
+    }
+
+    function reset() {
+        statusLog.innerHTML = "";
+        statusSection.classList.add("hidden");
+        errorSection.classList.add("hidden");
+        reportSection.classList.add("hidden");
+        reportContent.innerHTML = "";
+    }
+
+    btn.addEventListener("click", async () => {
+        const url = urlInput.value.trim();
+        if (!url) { showError("Cole uma URL antes de analisar."); return; }
+
+        reset();
+        btn.disabled = true;
+        btn.textContent = "Analisando...";
+        statusSection.classList.remove("hidden");
+        appendStatus("Enviando URL para o servidor...");
+
+        let jobId;
+        try {
+            const res = await fetch("/analyze", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "Erro ao iniciar análise");
+            jobId = data.job_id;
+        } catch (err) {
+            showError(err.message);
+            btn.disabled = false;
+            btn.textContent = "Analisar Funil";
+            return;
+        }
+
+        const evt = new EventSource(`/stream/${jobId}`);
+        evt.onmessage = (e) => {
+            try {
+                const payload = JSON.parse(e.data);
+                appendStatus(payload.message);
+            } catch { /* ignore keepalives */ }
+        };
+        evt.addEventListener("done", async () => {
+            evt.close();
+            appendStatus("Carregando relatório...");
+            try {
+                const res = await fetch(`/result/${jobId}`);
+                const data = await res.json();
+                if (data.status === "error") throw new Error(data.error);
+                reportContent.innerHTML = data.report_html;
+                stepsMeta.textContent = `${data.steps_count} etapas mapeadas`;
+                reportSection.classList.remove("hidden");
+            } catch (err) {
+                showError(err.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Analisar Funil";
+            }
+        });
+        evt.onerror = () => {
+            evt.close();
+            showError("Conexão com servidor perdida.");
+            btn.disabled = false;
+            btn.textContent = "Analisar Funil";
+        };
+    });
+</script>
+</body>
+</html>

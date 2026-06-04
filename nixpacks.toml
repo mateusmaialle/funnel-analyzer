@@ -1,0 +1,15 @@
+# Configuração de build para Railway via Nixpacks.
+# Garante que Playwright + Chromium + dependências do sistema fiquem disponíveis.
+
+[phases.setup]
+nixPkgs = ["python311", "playwright-driver"]
+
+[phases.install]
+cmds = [
+    "python -m venv --copies /opt/venv",
+    ". /opt/venv/bin/activate && pip install -r requirements.txt",
+    ". /opt/venv/bin/activate && playwright install --with-deps chromium",
+]
+
+[start]
+cmd = ". /opt/venv/bin/activate && python app.py"
