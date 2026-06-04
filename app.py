@@ -76,6 +76,38 @@ introduções ou conclusões fora do template. Use apenas o que está no JSON.
 
 # TEMPLATE A PREENCHER (preserve a estrutura EXATAMENTE)
 
+<h2>Validação do funil</h2>
+<ul>
+  <!-- Use os dados de `input_parsed` e `funnel_coherence`. Para cada item, escreva
+       "Sim" ou "Não" em <strong> seguido da evidência factual entre parênteses.
+
+       Item 1 — Checkout BuyGoods válido:
+         Sempre "Sim" (a aplicação rejeita URLs inválidas na entrada). Cite hostname
+         e product_codename de `input_parsed`.
+
+       Item 2 — Mesma família de produto em todas as etapas:
+         "Sim" se `funnel_coherence.consistent_product_family` é true.
+         Caso contrário, "Não" — liste `product_families_seen` separadas por vírgula.
+
+       Item 3 — Mesmo account_id BuyGoods em todas as etapas:
+         "Sim" se `funnel_coherence.consistent_account_id` é true.
+         Caso contrário, "Não" — liste `account_ids_seen`.
+
+       Item 4 — Cadeia de aceitar/recusar consistente:
+         "Sim" se `funnel_coherence.step_chain_valid` é true.
+         Caso contrário, "Não" — cite quantos problemas em `step_chain_issues`. -->
+  <li><strong>Checkout BuyGoods válido:</strong> ...</li>
+  <li><strong>Mesma família de produto em todas as etapas:</strong> ...</li>
+  <li><strong>Mesmo account_id BuyGoods em todas as etapas:</strong> ...</li>
+  <li><strong>Cadeia de aceitar/recusar consistente:</strong> ...</li>
+</ul>
+
+<p style="font-size:0.85rem;color:#6b7280">
+Inconsistências aqui significam que o funil pode estar incompleto, com etapas
+de produtos diferentes misturadas, ou com links quebrados. Os dados das seções
+seguintes ainda são válidos, mas a interpretação deve considerar essa nota.
+</p>
+
 <h2>Mapa do funil</h2>
 <ul class="funnel-tree">
   <!-- Para CADA item de `steps` no JSON, gere um <li> nesta ordem fixa: -->
@@ -204,6 +236,122 @@ def parse_buygoods_url(url: str) -> dict:
         "redirect_decoded": decode_redirect_param(redirect_b64) if redirect_b64 else None,
         "is_buygoods_checkout": "buygoods.com" in (parsed.netloc or "").lower()
                                 and "checkout" in (parsed.path or "").lower(),
+    }
+
+
+def validate_buygoods_checkout_url(url: str) -> tuple[bool, str]:
+    """Valida estritamente se a URL é um checkout BuyGoods analisável.
+
+    Retorna (True, "") se OK, ou (False, "motivo amigável") se não.
+    """
+    if not url or not isinstance(url, str):
+        return False, "URL vazia."
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False, "URL não é válida (não foi possível parsear)."
+
+    if parsed.scheme not in ("http", "https"):
+        return False, "URL precisa começar com http:// ou https://"
+
+    host = (parsed.netloc or "").lower()
+    if not host:
+        return False, "URL sem hostname."
+
+    if not (host == "buygoods.com" or host.endswith(".buygoods.com")):
+        return False, (
+            f"Hostname '{host}' não é BuyGoods. Cole a URL que aparece imediatamente "
+            "após uma compra (deve começar com https://buygoods.com/secure/checkout.html)."
+        )
+
+    path = (parsed.path or "").lower()
+    if "/secure/checkout.html" not in path:
+        return False, (
+            "Esta URL não é o checkout do BuyGoods. O path deveria conter "
+            "'/secure/checkout.html'. Você provavelmente colou uma página de upsell "
+            "ou outro recurso — precisamos da URL do checkout (a primeira página "
+            "após o clique de comprar)."
+        )
+
+    params = parse_qs(parsed.query)
+    missing = [p for p in ("account_id", "product_codename", "redirect") if p not in params]
+    if missing:
+        return False, (
+            f"Faltam parâmetros obrigatórios na URL: {', '.join(missing)}. "
+            "Confirma se você copiou a URL completa do checkout (com todos os parâmetros)."
+        )
+
+    redirect_b64 = params["redirect"][0]
+    if not decode_redirect_param(redirect_b64):
+        return False, (
+            "Parâmetro 'redirect' presente mas não foi possível decodificar "
+            "(deveria ser uma URL em Base64). Possível URL corrompida ou alterada."
+        )
+
+    return True, ""
+
+
+def extract_product_family(codename: str | None) -> str | None:
+    """Isola a família do produto a partir do product_codename BuyGoods.
+
+    Exemplos:
+        PP_JYT6UNITS_AFF -> JYT
+        UP1_JYT6UNITS_AFF_OB -> JYT
+        DW12_JYT3UNITS_AFF -> JYT
+        UP1_JYT6UNITS_AFF -> JYT
+    """
+    if not codename:
+        return None
+    # Remove prefixo de etapa (PP_, UP1_, UP2_, DW1_, DW12_, etc.)
+    stripped = re.sub(r"^(?:PP|UP\d+|DW\d+)_", "", codename)
+    # Remove sufixo _OB (variante "com suporte"/order-bump) e _AFF
+    stripped = re.sub(r"(?:_OB)?(?:_AFF)?$", "", stripped)
+    # Família = primeiros letras antes do número de unidades
+    match = re.match(r"^([A-Za-z]+)\d*UNITS?$", stripped)
+    if match:
+        return match.group(1).upper()
+    # Fallback: pega só letras iniciais
+    match = re.match(r"^([A-Za-z]+)", stripped)
+    return match.group(1).upper() if match else None
+
+
+def compute_funnel_coherence(steps: list[dict]) -> dict:
+    """Agrega sinais de coerência ao longo das etapas mapeadas."""
+    account_ids: set[str] = set()
+    families: set[str] = set()
+    codenames: list[str | None] = []
+    chain_issues: list[str] = []
+
+    for step in steps:
+        codename = step.get("product_codename")
+        codenames.append(codename)
+        family = extract_product_family(codename)
+        if family:
+            families.add(family)
+
+        # account_id pode vir da URL navegada OU da accept_url (upsell ofertado)
+        for parsed_key in ("parsed_params", "parsed_accept_params"):
+            parsed = step.get(parsed_key)
+            if isinstance(parsed, dict):
+                acct = parsed.get("account_id")
+                if acct:
+                    account_ids.add(str(acct))
+
+        for href_field in ("accept_url", "decline_url"):
+            href = step.get(href_field)
+            if href and not href.lower().startswith(("http://", "https://")):
+                chain_issues.append(
+                    f"{step.get('step', '?')}.{href_field} não é http(s): {href!r}"
+                )
+
+    return {
+        "account_ids_seen": sorted(account_ids),
+        "product_families_seen": sorted(families),
+        "product_codenames_seen": [c for c in codenames if c],
+        "consistent_account_id": len(account_ids) <= 1,
+        "consistent_product_family": len(families) <= 1,
+        "step_chain_issues": chain_issues,
+        "step_chain_valid": len(chain_issues) == 0,
     }
 
 
@@ -553,9 +701,24 @@ def scrape_step(browser_context, url: str, step_label: str,
         links = collect_buygoods_links(page)
         risk = detect_risk_flags(body_text)
 
+        # Para coerência: se accept_url é checkout/upsell BuyGoods, extrai params dele
+        # (é onde aparece o product_codename do upsell — sem isso, etapas que não navegam
+        # diretamente para BuyGoods não teriam product_codename detectado).
+        accept_parsed = None
+        if links["accept"]:
+            accept_parsed = parse_buygoods_url(links["accept"])
+        # Codename efetivo: prioriza accept_url (codename do upsell ofertado);
+        # fallback para URL navegada.
+        effective_codename = (
+            (accept_parsed or {}).get("product_codename")
+            or parsed_url["product_codename"]
+        )
+
         step_data.update({
             "title": title,
-            "product_codename": parsed_url["product_codename"],
+            "product_codename": effective_codename,
+            "parsed_params": parsed_url,
+            "parsed_accept_params": accept_parsed,
             "advertised_price_usd": price_data["real_advertised_usd"],
             "anchor_prices_usd": price_data["anchor_prices_usd"],
             "accept_url": links["accept"],
@@ -618,6 +781,8 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
         try:
             status("Carregando checkout inicial...")
             initial_step = scrape_step(context, checkout_url, "Checkout01")
+            # Garante que parsed_params do checkout inicial venha da URL de entrada
+            # (que já tem account_id/product_codename) — não da página renderizada.
             initial_step["parsed_params"] = initial
             funnel_data["steps"].append(initial_step)
 
@@ -672,6 +837,24 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
         finally:
             context.close()
             browser.close()
+
+    # Sinais de coerência da árvore inteira (account_id, família de produto, encadeamento)
+    funnel_data["input_parsed"] = initial
+    funnel_data["funnel_coherence"] = compute_funnel_coherence(funnel_data["steps"])
+
+    coh = funnel_data["funnel_coherence"]
+    if not coh["consistent_account_id"]:
+        status(
+            f"  └ Coerência: account_ids divergentes entre etapas "
+            f"({len(coh['account_ids_seen'])} distintos)."
+        )
+    if not coh["consistent_product_family"]:
+        status(
+            f"  └ Coerência: famílias de produto divergentes "
+            f"({', '.join(coh['product_families_seen']) or '—'})."
+        )
+    if not coh["step_chain_valid"]:
+        status(f"  └ Coerência: cadeia com {len(coh['step_chain_issues'])} problema(s).")
 
     status(f"Coleta concluída — {len(funnel_data['steps'])} etapas mapeadas.")
     return funnel_data
@@ -740,8 +923,16 @@ def index():
 def analyze():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
-    if not url or not url.startswith("http"):
-        return jsonify({"error": "URL inválida"}), 400
+
+    is_valid, reason = validate_buygoods_checkout_url(url)
+    if not is_valid:
+        return jsonify({
+            "error": reason,
+            "help": (
+                "Esperamos uma URL no formato "
+                "https://buygoods.com/secure/checkout.html?account_id=...&product_codename=...&redirect=BASE64"
+            ),
+        }), 400
 
     job_id = uuid.uuid4().hex
     with JOBS_LOCK:

@@ -52,7 +52,7 @@
         </section>
 
         <section id="error-section" class="hidden bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
-            <p class="text-red-700 text-sm" id="error-message"></p>
+            <p class="text-red-700 text-sm whitespace-pre-line" id="error-message"></p>
         </section>
 
         <section id="report-section" class="hidden bg-white rounded-lg shadow-sm border border-slate-200 p-8">
@@ -114,7 +114,13 @@
                 body: JSON.stringify({ url }),
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Erro ao iniciar análise");
+            if (!res.ok) {
+                const msg = data.error || "Erro ao iniciar análise";
+                showError(data.help ? `${msg}\n\n${data.help}` : msg);
+                btn.disabled = false;
+                btn.textContent = "Analisar Funil";
+                return;
+            }
             jobId = data.job_id;
         } catch (err) {
             showError(err.message);
