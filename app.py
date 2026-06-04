@@ -693,6 +693,56 @@ def format_product_display(codename: str | None) -> str:
     return f"{parsed['family']} ({n} {label_pote}{suffix})"
 
 
+def classify_step_type(step: dict) -> dict:
+    """Classifica o tipo da etapa pelo prefixo do product_codename.
+
+    Padrão BuyGoods:
+      PP_   -> checkout (pré-venda, primeira compra)
+      UPN_  -> upsell de etapa N (1, 2, 3...)
+      DWN_  -> downsell em popup (DW1, DW12, DW3, etc.)
+
+    Retorna dict com:
+      - kind: "checkout" | "upsell" | "downsell" | "thankyou" | "unknown"
+      - label: rótulo curto para badge ("CHECKOUT", "UPSELL 1", "DOWNSELL", "THANK YOU")
+      - color: cor hex para o badge
+
+    Para sub-etapas (popups), sempre kind="downsell" (já é a categoria).
+    Para etapas sem product_codename, infere pelo título (thank you) ou marca unknown.
+    """
+    cn = (step.get("product_codename") or "").upper()
+    title = (step.get("title") or "").lower()
+
+    # Sub-etapas (popups) sempre são downsell por construção da Onda 5
+    if step.get("depth") is not None or step.get("origin") == "decline_popup":
+        return {"kind": "downsell", "label": "DOWNSELL", "color": "#a855f7"}
+
+    # PP = checkout
+    if cn.startswith("PP_"):
+        return {"kind": "checkout", "label": "CHECKOUT", "color": "#2563eb"}
+
+    # UP<N> = upsell N
+    match = re.match(r"^UP(\d+)_", cn)
+    if match:
+        n = match.group(1)
+        return {"kind": "upsell", "label": f"UPSELL {n}", "color": "#059669"}
+
+    # DW<N> = downsell N (raro como etapa principal — geralmente sub-step)
+    match = re.match(r"^DW(\d+)_", cn)
+    if match:
+        n = match.group(1)
+        return {"kind": "downsell", "label": f"DOWNSELL {n}", "color": "#a855f7"}
+
+    # Sem codename: tenta heurística pelo título
+    thankyou_hints = (
+        "thank you", "obrigado", "your order is confirmed",
+        "order confirmation", "pedido confirmado",
+    )
+    if any(h in title for h in thankyou_hints):
+        return {"kind": "thankyou", "label": "THANK YOU", "color": "#6b7280"}
+
+    return {"kind": "unknown", "label": "ETAPA", "color": "#64748b"}
+
+
 def compute_funnel_coherence(steps: list[dict]) -> dict:
     """Agrega sinais de coerência ao longo das etapas mapeadas."""
     account_ids: set[str] = set()
@@ -3934,13 +3984,29 @@ def _render_variants_inline(variants: list, current_codename: str | None) -> str
     )
 
 
-def render_funnel_map_compact_html(funnel_data: dict) -> str:
-    """Mapa do funil compacto: 1 linha por etapa com produto+qtd, preço, URL única.
+def _render_type_badge(step_type: dict) -> str:
+    """Renderiza badge colorido com o tipo da etapa (CHECKOUT, UPSELL N, DOWNSELL, etc.)."""
+    return (
+        f'<span style="display:inline-block;background:{step_type["color"]};'
+        f'color:#fff;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;'
+        f'padding:0.15rem 0.5rem;border-radius:3px;margin-right:0.5rem;'
+        f'vertical-align:middle">{_esc(step_type["label"])}</span>'
+    )
 
+
+def render_funnel_map_compact_html(funnel_data: dict) -> str:
+    """Mapa do funil compacto com tags coloridas por tipo + setas de fluxo.
+
+    Cada etapa principal recebe um badge ([CHECKOUT], [UPSELL 1], [THANK YOU], ...).
+    Entre etapas principais: seta vertical "↓" (navegação).
+    Sub-etapas (popups de recusa): seta lateral "⤷" indentada.
     Mostra variantes adicionais quando o seller coloca >1 kit na mesma página.
     """
     items = []
-    for step in funnel_data.get("steps") or []:
+    steps = funnel_data.get("steps") or []
+    total = len(steps)
+
+    for i, step in enumerate(steps):
         label = _esc(step.get("step"))
         title = _esc(step.get("title"))
         codename = step.get("product_codename")
@@ -3954,13 +4020,15 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
             f' · <strong>{_fmt_usd(advertised)}</strong>'
             if advertised is not None else ""
         )
+        step_type = classify_step_type(step)
+        badge = _render_type_badge(step_type)
 
         url_line = f'<span style="color:#6b7280">URL:</span> {_link(urls["primary"])}'
 
         # Variantes (múltiplas ofertas na mesma página)
         variants_html = _render_variants_inline(step.get("variants") or [], codename)
 
-        # Sub-etapas: linha resumida por popup
+        # Sub-etapas: linha resumida por popup, com seta lateral "⤷"
         sub_lis = []
         for sub in step.get("sub_steps") or []:
             if sub.get("error"):
@@ -3975,36 +4043,49 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
                 if sub_advertised is not None else ""
             )
             depth = sub.get("depth") or 1
-            prefix = "↳↳" if depth >= 2 else "↳"
+            sub_type = classify_step_type(sub)
+            sub_badge = _render_type_badge(sub_type)
+            indent = 1.5 * depth
+            arrow = (
+                '<span style="color:#a855f7;font-weight:700;margin-right:0.4rem">⤷</span>'
+            )
             sub_variants_html = _render_variants_inline(
                 sub.get("variants") or [], sub_codename
             )
             sub_lis.append(
-                f'<li style="margin-left:{1.2 if depth >= 2 else 0}rem;color:#6b21a8">'
-                f'{prefix} {sub_label}{sub_product_html}{sub_price}'
+                f'<li style="margin-left:{indent}rem;color:#6b21a8;margin-top:0.3rem">'
+                f'{arrow}{sub_badge}<strong>{sub_label}</strong>{sub_product_html}{sub_price}'
                 f'{sub_variants_html}'
                 f'</li>'
             )
         sub_html = (
             f'<ul style="list-style:none;padding-left:0.75rem;margin-top:0.3rem;'
-            f'border-left:2px solid #a855f7">{"".join(sub_lis)}</ul>'
+            f'border-left:2px dashed #c084fc">{"".join(sub_lis)}</ul>'
             if sub_lis else ""
         )
 
+        # Seta vertical entre etapas principais (não no final)
+        arrow_down = (
+            '<div style="text-align:center;color:#94a3b8;font-size:1.1rem;'
+            'line-height:1;margin:0.4rem 0">↓</div>'
+            if i < total - 1 else ""
+        )
+
         items.append(f"""
-  <li style="margin-bottom:0.8rem">
-    <strong>{label} — {title}</strong>{product_html}{price_html}<br>
-    {url_line}
+  <li style="margin-bottom:0.4rem;list-style:none">
+    <div>{badge}<strong>{label} — {title}</strong>{product_html}{price_html}</div>
+    <div style="margin-top:0.2rem">{url_line}</div>
     {variants_html}
     {sub_html}
-  </li>""")
+  </li>
+  {arrow_down}""")
 
     if not items:
-        items = ["<li>Nenhuma etapa mapeada.</li>"]
+        items = ['<li style="list-style:none">Nenhuma etapa mapeada.</li>']
 
     return f"""
 <h2>Mapa do funil (compacto)</h2>
-<ul style="list-style:none;padding-left:0">{"".join(items)}
+<ul style="list-style:none;padding-left:0;margin:0">{"".join(items)}
 </ul>
 """.strip()
 
