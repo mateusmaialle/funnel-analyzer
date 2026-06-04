@@ -127,9 +127,15 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
 
   <h3>Análise da validação</h3>
   [2-3 parágrafos interpretando os checks. Se tudo passou, explique o que isso garante.
-  Se algum falhou, explique a CONSEQUÊNCIA prática (ex: famílias diferentes = funil
-  pulou para outro produto, ou scraper seguiu link errado). Cite os valores específicos
-  de `funnel_coherence`.]
+  Se algum falhou, explique a CONSEQUÊNCIA prática (ex: account_id divergente = etapa
+  pertence a outro seller, scraper pode ter seguido link errado; cadeia inválida =
+  algum decline_url não é http(s) e o funil pode estar incompleto). Cite os valores
+  específicos de `funnel_coherence`.
+
+  IMPORTANTE sobre múltiplas famílias de produto: NÃO trate como red flag. Sellers
+  frequentemente operam cross-sell (mesmo seller vende produtos diferentes no mesmo
+  funil). Se `product_families_seen` tem >1 entrada, cite como contexto neutro:
+  "Funil envolve N famílias do mesmo seller (X, Y, Z) — padrão de cross-sell".]
 </section>
 
 <section>
@@ -139,7 +145,14 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
   [2-4 parágrafos. Descreva a LÓGICA do funil: quantos upsells, quantos downsells, qual
   o padrão de produto (ex: 6 unidades → 12 unidades como upsell), se há ramificações.
   Comente sobre coerência entre `product_codename` das etapas. Use o `text_excerpt`
-  para descrever rapidamente o que cada etapa OFERECE — não copie o texto, descreva.]
+  para descrever rapidamente o que cada etapa OFERECE — não copie o texto, descreva.
+
+  IMPORTANTE sobre URLs no mapa: quando uma etapa tem cloaking detectado, o bloco
+  FUNNEL_MAP mostra DUAS URLs: a do comprador real (com parâmetros propagados do
+  checkout) em destaque, e a do revisor (white, sem parâmetros) em cinza menor.
+  Mencione explicitamente quais etapas estão exibindo URL do comprador real e por
+  quê — assim o leitor entende que NÃO é um bug, é o conteúdo que de fato cai pro
+  cliente. Quando todas as etapas estão limpas, não precisa mencionar isso.]
 </section>
 
 <section>
@@ -151,7 +164,14 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
    - Distribuição de preços (ticket inicial, escalonamento dos upsells)
    - Se houver surpresas de cobrança: explique IMPACTO concreto no cliente
    - Se houver verificações inconclusivas: aponte limitação técnica e como conferir
-   - Comparação com práticas típicas do mercado BuyGoods quando relevante.]
+   - Comparação com práticas típicas do mercado BuyGoods quando relevante.
+
+  IMPORTANTE: os preços anunciados coletados refletem o conteúdo do COMPRADOR REAL.
+  O scraper navega cada etapa com parâmetros propagados do checkout original
+  (account_id, product_codename, e demais parâmetros que o cloaker valida). A
+  coluna "Página" da tabela mostra a URL com parâmetros para etapas com cloaking,
+  para que o leitor possa abrir e validar manualmente o mesmo conteúdo que o
+  scraper enxergou.]
 </section>
 
 <section>
@@ -172,27 +192,34 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
   <h3>Análise de cloaking e arquitetura técnica</h3>
   [Esta é a seção MAIS DETALHADA. 5-8 parágrafos. Cubra:
 
-   1. CLOAKING PROBE: se detectado em alguma etapa, descreva o mecanismo: a página
-      serve conteúdo diferente conforme parâmetros de URL (item, order_id_global, sub15).
-      Cite as diferenças exatas encontradas (HTML delta, players só p/ comprador,
-      scripts injetados). Explique para que serve: enganar revisores de Facebook/Google
-      Ads que veem versão limpa, enquanto comprador real vê VSL agressivo.
+   1. ACESSOS POR ETAPA (tabela "white vs comprador real"): se há cloaking em
+      alguma etapa, comente especificamente AS URLs da tabela "Acessos por etapa".
+      Para CADA etapa com cloaking, descreva o que difere entre revisor e comprador
+      real (cite HTML delta, scripts injetados, players VTurb específicos). Aponte
+      a etapa de MAIOR delta como prova mais forte. Se nenhuma etapa tem cloaking,
+      mencione brevemente que a tabela mostra ausência de variação A/B.
 
-   2. CLASSES COPY-*: se detectadas (.copyb/.copyw), explique o padrão "Copy Black vs
+   2. CLOAKING PROBE (mecanismo geral): explique como a página serve conteúdo
+      diferente conforme parâmetros de URL (item, order_id_global, sub15, account_id,
+      product_codename — os mesmos que o checkout original tinha). Explique para
+      que serve: enganar revisores de Facebook/Google Ads que acessam URL sem
+      parâmetros (veem versão limpa), enquanto comprador real vê VSL agressivo.
+
+   3. CLASSES COPY-*: se detectadas (.copyb/.copyw), explique o padrão "Copy Black vs
       Copy White" — design DELIBERADO para servir 2 versões da mesma URL.
 
-   3. MUTATIONOBSERVER: se detectado, explique que é uma técnica ATIVA: a página
+   4. MUTATIONOBSERVER: se detectado, explique que é uma técnica ATIVA: a página
       observa o DOM em tempo real e REMOVE scripts (geralmente do player) se a URL
       não tem parâmetros de comprador. Sinal técnico forte de fraude planejada.
 
-   4. PLAYERS VTURB/CONVERTEAI: se múltiplos IDs detectados, explique que cada produto
+   5. PLAYERS VTURB/CONVERTEAI: se múltiplos IDs detectados, explique que cada produto
       do funil recebe um VSL específico. Cite os IDs encontrados.
 
-   5. ENDPOINTS DE COLETA: se detectados (`_edge/collect.php` etc.), descreva como
+   6. ENDPOINTS DE COLETA: se detectados (`_edge/collect.php` etc.), descreva como
       fingerprinting silencioso funciona (POST com URL completa, UA, timezone, etc.)
       sem consentimento. Mencione PII na URL se aplicável.
 
-   6. IFRAMES + SCRIPTS EXTERNOS: comente sobre 3rd parties carregadas — quem recebe
+   7. IFRAMES + SCRIPTS EXTERNOS: comente sobre 3rd parties carregadas — quem recebe
       dados, quantos domínios externos são acionados.
 
    Se TUDO veio limpo na seção (nenhum sinal de cloaking, nenhuma classe copy-*,
@@ -474,10 +501,12 @@ def compute_funnel_coherence(steps: list[dict]) -> dict:
 
     return {
         "account_ids_seen": sorted(account_ids),
+        # product_families_seen continua sendo exposto como INFO neutra
+        # (seller normal pode ter múltiplos produtos no mesmo funil de cross-sell).
+        # Não é mais sinalizado como red flag em validação.
         "product_families_seen": sorted(families),
         "product_codenames_seen": [c for c in codenames if c],
         "consistent_account_id": len(account_ids) <= 1,
-        "consistent_product_family": len(families) <= 1,
         "step_chain_issues": chain_issues,
         "step_chain_valid": len(chain_issues) == 0,
     }
@@ -492,6 +521,32 @@ def with_simulated_params(url: str) -> str:
     flat = {k: v[0] for k, v in existing.items()}
     new_query = urlencode(flat)
     return parsed._replace(query=new_query).geturl()
+
+
+def extract_buyer_params(input_url: str) -> dict:
+    """Coleta TODOS os parâmetros do checkout inicial para propagação às etapas.
+
+    Usado pelo cloaking_probe para gerar URL 'comprador real' o mais natural
+    possível. A premissa é: o checkout BuyGoods inicial JÁ tem os parâmetros
+    que o cloaker enxerga como 'comprador autêntico' (account_id, product_codename,
+    redirect, e qualquer outro extra que o seller use como chave de cloaking
+    como item, order_id_global, sub15).
+
+    Por propagar TODOS os parâmetros do checkout às etapas do funil, conseguimos
+    visualizar o que o comprador real veria — em vez de usar valores sintéticos
+    genéricos que cloakers mais sofisticados conseguem detectar.
+    """
+    if not input_url:
+        return {}
+    try:
+        parsed = urlparse(input_url)
+        params = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
+    except Exception:
+        return {}
+    # Não propagar `redirect` (Base64) — é específico do checkout de origem e quebra
+    # a navegação das outras etapas (apontaria de volta pro Upsell01 inicial).
+    params.pop("redirect", None)
+    return params
 
 
 # ---------------------------------------------------------------------------
@@ -778,12 +833,20 @@ def extract_dom_signals(page) -> dict:
     return signals
 
 
-def cloaking_probe(browser_context, page_url: str) -> dict:
+def cloaking_probe(browser_context, page_url: str,
+                   buyer_params: dict | None = None) -> dict:
     """Visita a página duas vezes e compara para detectar cloaking ativo.
 
     Visita A: limpa, sem parâmetros (perspectiva de bot/revisor)
     Visita B: com parâmetros típicos de comprador real
-        (?order_id_global=TESTGLOBAL&sub15=-active&item=PROBE)
+
+    `buyer_params` (opcional) — dict de parâmetros REAIS extraídos do checkout
+    inicial (via extract_buyer_params). Quando fornecido, gera buyer_url muito
+    mais convincente porque usa os valores que o cloaker já enxergou como
+    'comprador autêntico' no momento da compra.
+
+    Fallback (buyer_params=None): usa valores sintéticos genéricos. Compatível
+    com clientes antigos da função.
 
     Compara HTML size, scripts externos, classes .copy*, IDs de player.
     Diferença material = cloaking provável.
@@ -810,15 +873,22 @@ def cloaking_probe(browser_context, page_url: str) -> dict:
     clean_url = parsed._replace(query="").geturl()
     signals_a = probe_visit(clean_url)
 
-    # Visita B: parâmetros plausíveis de comprador real
-    buyer_params = {
-        "order_id_global": "TESTGLOBAL",
-        "sub15": "-active",
-        "item": "PROBE",
-    }
+    # Visita B: parâmetros do comprador real.
+    # Se buyer_params foi fornecido (caminho preferido), usa esses.
+    # Caso contrário, fallback sintético para compatibilidade.
+    if buyer_params:
+        params_to_apply = dict(buyer_params)
+    else:
+        params_to_apply = {
+            "order_id_global": "TESTGLOBAL",
+            "sub15": "-active",
+            "item": "PROBE",
+        }
     existing = parse_qs(parsed.query)
-    for key, value in buyer_params.items():
-        existing.setdefault(key, [value])
+    for key, value in params_to_apply.items():
+        # propagação: sobrescreve params da página com valores do checkout —
+        # cloakers checam esses valores para decidir entre modo white/black.
+        existing[key] = [str(value)]
     flat = {k: v[0] for k, v in existing.items()}
     buyer_url = parsed._replace(query=urlencode(flat)).geturl()
     signals_b = probe_visit(buyer_url)
@@ -1362,6 +1432,16 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
         )
 
         try:
+            # Parâmetros REAIS do checkout para propagar às etapas (cloaking_probe).
+            # Computar UMA vez fora do loop — mesmo checkout para todas as etapas.
+            buyer_params = extract_buyer_params(checkout_url)
+            if buyer_params:
+                status(
+                    f"  └ Parâmetros do comprador extraídos do checkout: "
+                    f"{', '.join(sorted(buyer_params.keys()))}"
+                )
+            funnel_data["buyer_params"] = buyer_params
+
             status("Carregando checkout inicial...")
             initial_step = scrape_step(context, checkout_url, "Checkout01")
             # Garante que parsed_params do checkout inicial venha da URL de entrada
@@ -1391,10 +1471,13 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                         context, step["accept_url"]
                     )
 
-                # Cloaking probe: 2 visitas comparadas (limpa vs com parâmetros de comprador).
-                # Decisão de produto: sempre, em todas as etapas (+ ~3s/etapa aceito).
+                # Cloaking probe: 2 visitas comparadas (limpa vs com parâmetros REAIS
+                # do comprador, propagados do checkout). Decisão de produto: sempre,
+                # em todas as etapas (+ ~3s/etapa aceito).
                 status(f"  └ Cloaking probe (2 visitas comparadas)...")
-                step["cloaking_probe"] = cloaking_probe(context, step["page_url"])
+                step["cloaking_probe"] = cloaking_probe(
+                    context, step["page_url"], buyer_params=buyer_params
+                )
                 if step["cloaking_probe"].get("is_cloaking_likely"):
                     ev = step["cloaking_probe"].get("evidence", {})
                     status(
@@ -1443,10 +1526,11 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
             f"  └ Coerência: account_ids divergentes entre etapas "
             f"({len(coh['account_ids_seen'])} distintos)."
         )
-    if not coh["consistent_product_family"]:
+    if len(coh.get("product_families_seen") or []) > 1:
+        # INFO, não red flag — seller pode ter cross-sell multi-produto normalmente.
         status(
-            f"  └ Coerência: famílias de produto divergentes "
-            f"({', '.join(coh['product_families_seen']) or '—'})."
+            f"  └ Info: funil envolve {len(coh['product_families_seen'])} famílias "
+            f"de produto ({', '.join(coh['product_families_seen'])})."
         )
     if not coh["step_chain_valid"]:
         status(f"  └ Coerência: cadeia com {len(coh['step_chain_issues'])} problema(s).")
@@ -1489,6 +1573,29 @@ def _fmt_usd(value) -> str:
         return _esc(value)
 
 
+def _step_effective_urls(step: dict) -> dict:
+    """Decide qual(is) URL(s) exibir no relatório para uma etapa.
+
+    Quando o cloaking_probe detectou variação A/B condicional, a URL "canônica"
+    (page_url) mostra a versão do REVISOR (sem parâmetros). O comprador real
+    vê outro conteúdo via buyer_url (URL com parâmetros propagados do checkout).
+    Mostrar a buyer_url como primary garante que o time veja o conteúdo real
+    do funil; alternate fica disponível para citar a versão fake como contexto.
+
+    Sem cloaking: page_url é o que tanto revisor quanto comprador veem — única
+    URL relevante.
+    """
+    cp = step.get("cloaking_probe") or {}
+    page_url = step.get("page_url")
+    if cp.get("is_cloaking_likely"):
+        return {
+            "primary": cp.get("buyer_url") or page_url,
+            "alternate": cp.get("clean_url") or page_url,
+            "cloaking": True,
+        }
+    return {"primary": page_url, "alternate": None, "cloaking": False}
+
+
 def render_validation_html(funnel_data: dict) -> str:
     """Bloco: validação do funil (4 bullets de coerência)."""
     coh = funnel_data.get("funnel_coherence") or {}
@@ -1505,6 +1612,28 @@ def render_validation_html(funnel_data: dict) -> str:
     accounts = coh.get("account_ids_seen") or []
     issues = coh.get("step_chain_issues") or []
 
+    # Linha informativa de múltiplos produtos (NÃO é verificação binária — é normal
+    # sellers terem cross-sell). Aparece em cinza.
+    family_info = ""
+    if len(families) > 1:
+        family_info = (
+            f'<tr>'
+            f'<td><strong>Famílias de produto no funil</strong></td>'
+            f'<td><span style="color:#6b7280">'
+            f'{len(families)} famílias do mesmo seller: '
+            f'{", ".join(f"<code>{_esc(f)}</code>" for f in families)}'
+            f' — padrão de cross-sell.</span></td>'
+            f'</tr>'
+        )
+    elif len(families) == 1:
+        family_info = (
+            f'<tr>'
+            f'<td><strong>Família de produto no funil</strong></td>'
+            f'<td><span style="color:#6b7280">'
+            f'Família única: <code>{_esc(families[0])}</code></span></td>'
+            f'</tr>'
+        )
+
     return f"""
 <h2>Validação do funil</h2>
 <table>
@@ -1516,14 +1645,6 @@ def render_validation_html(funnel_data: dict) -> str:
           bool(inp.get("is_buygoods_checkout")),
           f'<code>{_esc(inp.get("product_codename"))}</code> em <code>account_id={_esc(inp.get("account_id"))}</code>',
           "URL de entrada não é checkout BuyGoods (caso anômalo — sistema rejeita na entrada)",
-      )}</td>
-    </tr>
-    <tr>
-      <td><strong>Mesma família de produto em todas as etapas</strong></td>
-      <td>{yn(
-          bool(coh.get("consistent_product_family")),
-          f'Família única: <code>{_esc(families[0]) if families else "—"}</code>',
-          f'Múltiplas famílias detectadas: {", ".join(f"<code>{_esc(f)}</code>" for f in families)}',
       )}</td>
     </tr>
     <tr>
@@ -1542,28 +1663,51 @@ def render_validation_html(funnel_data: dict) -> str:
           f'{len(issues)} problema(s): {"; ".join(_esc(i) for i in issues[:3])}',
       )}</td>
     </tr>
+    {family_info}
   </tbody>
 </table>
 <p style="font-size:0.85rem;color:#6b7280">
-Inconsistências nesta seção indicam que o funil pode estar incompleto ou que
-upsells de produtos diferentes foram misturados. As demais seções continuam
-válidas, mas a interpretação deve considerar esse contexto.
+Inconsistências de account_id ou de cadeia indicam que o funil pode estar
+incompleto. Múltiplas famílias de produto NÃO são red flag — sellers
+frequentemente operam cross-sell de produtos relacionados no mesmo funil.
 </p>
 """.strip()
 
 
 def render_funnel_map_html(funnel_data: dict) -> str:
-    """Bloco: mapa do funil em árvore (uma <ul> por etapa com 3 links)."""
+    """Bloco: mapa do funil em árvore (uma <ul> por etapa com 3 links).
+
+    Quando uma etapa tem cloaking detectado, mostra AMBAS URLs: a versão do
+    comprador real (primary, com parâmetros propagados) e a versão fake do
+    revisor (alternate, sem parâmetros), com aviso visual.
+    """
     items = []
     for step in funnel_data.get("steps") or []:
         label = _esc(step.get("step"))
         title = _esc(step.get("title"))
         codename = step.get("product_codename")
         codename_html = f' <code>{_esc(codename)}</code>' if codename else ""
+
+        urls = _step_effective_urls(step)
+        if urls["cloaking"]:
+            page_section = (
+                f'<span style="color:#dc2626;font-weight:600">Página (comprador real):</span> '
+                f'{_link(urls["primary"])}<br>'
+                f'<span style="color:#9ca3af;font-size:0.85em">'
+                f'⚠ Cloaking detectado · versão revisor (white): '
+                f'{_link(urls["alternate"])}'
+                f'</span><br>'
+            )
+        else:
+            page_section = (
+                f'<span style="color:#6b7280">Página:</span> '
+                f'{_link(urls["primary"])}<br>'
+            )
+
         items.append(f"""
   <li>
     <strong>{label} — {title}</strong>{codename_html}<br>
-    <span style="color:#6b7280">Página:</span> {_link(step.get("page_url"))}<br>
+    {page_section}
     <span style="color:#059669">Aceitar:</span> {_link(step.get("accept_url"))}<br>
     <span style="color:#dc2626">Recusar:</span> {_link(step.get("decline_url"))}
   </li>""")
@@ -1584,6 +1728,9 @@ def render_prices_html(funnel_data: dict) -> str:
 
     for step in funnel_data.get("steps") or []:
         label = _esc(step.get("step"))
+        urls = _step_effective_urls(step)
+        # primary é a URL do comprador real quando há cloaking detectado, senão page_url.
+        effective_page_url = urls["primary"]
         advertised = step.get("advertised_price_usd")
         fb = step.get("fallback_check") or {}
         real = fb.get("real_price_usd")
@@ -1626,13 +1773,13 @@ def render_prices_html(funnel_data: dict) -> str:
                         f'<li><strong>{label}:</strong> 1ª coleta anunciado {_fmt_usd(recheck.get("first_advertised_usd"))} / '
                         f'cobrado {_fmt_usd(recheck.get("first_real_usd"))}; 2ª coleta divergiu '
                         f'({_fmt_usd(recheck.get("second_advertised_usd"))} / {_fmt_usd(recheck.get("second_real_usd"))}). '
-                        f'Confira manualmente em {_link(step.get("page_url"))}.</li>'
+                        f'Confira manualmente em {_link(effective_page_url)}.</li>'
                     )
 
         rows.append(f"""
     <tr>
       <td>{label}</td>
-      <td>{_link(step.get("page_url"))}</td>
+      <td>{_link(effective_page_url)}</td>
       <td>{_fmt_usd(advertised)}</td>
       <td>{_fmt_usd(real)}</td>
       <td style="color:#6b7280">{anchors_str}</td>
@@ -1843,9 +1990,59 @@ def render_cloaking_dom_html(funnel_data: dict) -> str:
             f"<h3>Endpoints de coleta silenciosa</h3>{endpoints_html}{calls_html}"
         )
 
+    # Nova subseção: tabela dedicada com ambas URLs por etapa (decisão Mateus).
+    # Cobre obs 4: "sempre me traga as duas URLs (se houver), identificando qual é
+    # a que vai para a página fake (white) e qual é a que vai para a pagina do
+    # comprador real, em cada etapa."
+    access_rows = []
+    for step in steps:
+        urls = _step_effective_urls(step)
+        label = _esc(step.get("step"))
+        if urls["cloaking"]:
+            cloak_cell = '<span style="color:#dc2626;font-weight:600">Sim</span>'
+            white_cell = _link(urls["alternate"])
+            buyer_cell = _link(urls["primary"])
+        else:
+            cloak_cell = '<span style="color:#059669">Não</span>'
+            white_cell = _link(urls["primary"])
+            buyer_cell = (
+                '<span style="color:#9ca3af">— (sem cloaking — '
+                'revisor e comprador veem o mesmo conteúdo)</span>'
+            )
+        access_rows.append(f"""
+    <tr>
+      <td>{label}</td>
+      <td>{cloak_cell}</td>
+      <td>{white_cell}</td>
+      <td>{buyer_cell}</td>
+    </tr>""")
+
+    access_table = f"""
+<h3>Acessos por etapa (white vs comprador real)</h3>
+<p style="font-size:0.85rem;color:#6b7280">
+Em etapas com cloaking, o conteúdo servido ao comprador real (com parâmetros
+propagados do checkout) difere do que um revisor automatizado vê acessando a
+URL sem parâmetros. Use a URL do comprador real para validação manual.
+</p>
+<table>
+  <thead>
+    <tr>
+      <th style="width:18%">Etapa</th>
+      <th style="width:12%">Cloaking?</th>
+      <th>URL revisor (white)</th>
+      <th>URL comprador real</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(access_rows)}
+  </tbody>
+</table>
+""".strip()
+
     return f"""
 <h2>Cloaking e DOM dinâmico</h2>
 {cards}
+{access_table}
+<h3>Sinais técnicos por etapa</h3>
 <table>
   <thead>
     <tr>
