@@ -109,12 +109,12 @@ user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
   - NETWORK — cards + tabela + listas de pixels, PII vazada, cookies, links legais descolados
   - DARK_PATTERNS — cards + tabela de gamificação e indícios de origem PT-BR
     (pode vir VAZIO se nenhum sinal foi detectado — omita a section nesse caso)
-  - POPUPS — popups pré-carregados detectados, classificados por categoria:
-    `main_upsell` (oferta principal revelada após VSL, ex: "BEST VALUE 12 bottles"),
-    `downsell` (recovery, ex: "LAST CHANCE"), `gamification` (raspadinha),
-    `unknown`. Inclui order bumps pré-marcados (checkboxes pré-checados
-    somados ao preço). Pode vir VAZIO se nenhum popup foi detectado —
-    nesse caso, omita a section.
+  - DOWNSELLS — downsells em popup intra-página (acionados ao clicar
+    "No Thanks" na oferta de upsell). Cada item tem `kind` (downsell ou
+    gamification) e `depth` (1 = popup direto; 2 = sub-popup, recusa-de-recusa).
+    NÃO inclui o upsell principal — esse é o preço da etapa pai (vindo
+    de `step.post_vsl_offer`). Pode vir VAZIO se nenhum downsell foi
+    detectado — omita a section nesse caso.
 
 Você NÃO precisa reescrever esses blocos — eles já vêm prontos. Sua tarefa é INTERCALAR
 análise narrativa profunda entre eles e abrir/fechar com seções autorais.
@@ -180,14 +180,29 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
   para que o leitor possa abrir e validar manualmente o mesmo conteúdo que o
   scraper enxergou.
 
-  PÁGINA VSL E POPUPS PRÉ-CARREGADOS: se uma etapa tem `is_vsl_page = true`,
-  significa que a página principal é apenas vídeo VSL — o preço REAL do upsell
-  está no popup classificado como `main_upsell` (revelado pela VTurb após o
-  vídeo). O sistema infere o preço dessa sub-etapa para a etapa pai e marca
-  `vsl_inferred_from`. Quando comentar preços, mencione: "Etapa X é VSL pura;
-  o preço $Y vem do popup main_upsell (codename Z)". Order bumps pré-marcados
-  no popup são SOMADOS ao preço efetivo — cite explicitamente quando houver
-  ("anunciado $348 + $19.95 do order bump pré-marcado = $367.95 cobrado real").]
+  ARQUITETURA UPSELL × DOWNSELL (importante!):
+
+  A página de UPSELL tem 2 partes:
+    1. VSL (vídeo) — o que aparece imediatamente
+    2. Oferta de upsell — conteúdo da PRÓPRIA PÁGINA, revelado após o
+       vídeo terminar (container `<div class="esconder">` no template
+       Elementor BR). É o preço REAL da etapa, NÃO é popup.
+
+  Quando `step.is_vsl_page = true` e existe `step.post_vsl_offer`, o
+  preço da etapa foi inferido dessa oferta pós-VSL (campo
+  `step.vsl_inferred_from = "post_vsl_offer"`). Cite isso: "Etapa X é
+  VSL pura; o preço $Y é da oferta de upsell revelada após o vídeo
+  (codename Z)".
+
+  ORDER BUMPS pré-marcados (checkbox `checked=true` que NÃO é aceite de
+  termos) pertencem à etapa principal e SOMAM ao preço efetivo. Mostre
+  no formato "anunciado $348 + $19.95 (Add Premium Support pré-marcado)
+  = $367.95 cobrado real". Aceites de termos/subscrição (campo
+  `is_acceptance=true`) NÃO somam — apenas mencione como contexto se
+  relevante (ex: "checkbox de aceite de cobrança recorrente $169/mês").
+
+  DOWNSELLS em popup (sub_steps) — vêm de cliques em "No Thanks" e estão
+  no bloco `<<<DOWNSELLS>>>`. Sub-popups (depth=2) são recusa-de-recusa.]
 </section>
 
 <section>
@@ -311,43 +326,40 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
 </section>
 
 <section>
-  [COLE AQUI O BLOCO POPUPS exatamente como recebido — SE VAZIO, OMITA esta
+  [COLE AQUI O BLOCO DOWNSELLS exatamente como recebido — SE VAZIO, OMITA esta
   section inteira em vez de colar marcador vazio]
 
-  <h3>Análise dos popups (main upsell + downsells + order bumps)</h3>
-  [4-6 parágrafos:
+  <h3>Análise dos downsells em popup</h3>
+  [4-6 parágrafos. IMPORTANTE: nesta seção você comenta APENAS os downsells.
+  O upsell principal de cada etapa já está no preço da etapa pai (vindo da
+  oferta pós-VSL); NÃO repita ele aqui.
 
-   1. PADRÃO ARQUITETURAL: muitas vezes a página upsell é apenas VSL
-      ("Watch this video"). O sistema detecta isso quando `step.is_vsl_page = true`.
-      Quando isso acontece, o conteúdo REAL do upsell (preço, order bumps) está
-      em popups pré-carregados no DOM (classes `esconder*`), revelados pela VTurb
-      após o vídeo. O sistema força a revelação desses popups e classifica por
-      keyword: `main_upsell` (BEST VALUE / RECOMMENDED), `downsell` (LAST CHANCE),
-      `gamification` (raspadinha), `unknown`.
+   1. CADEIA DE RECUSAS: para cada etapa pai, descreva a sequência de popups
+      ao recusar. Exemplo: "Em UP1, ao recusar o upsell de 12 bottles ($348),
+      abre Downsell 1.2 (depth=2): 6 bottles por $114 (codename DW12_GHY6U)".
+      Cite codenames para confirmar que são produtos de downsell (prefixo DW).
 
-   2. UPSELLS PRINCIPAIS: para cada popup classificado como `main_upsell`,
-      explique que ESSE é o preço real anunciado da etapa (não o $19/bottle ou
-      similar). Cite o codename do produto (DW1, UP1_X_OB, etc.), a oferta
-      ("12 BOTTLES 360 Day Supply $348 com $1611 riscado"), e identifique se
-      a etapa pai tem `vsl_inferred_from` apontando pra esse popup.
+   2. SUB-POPUPS (depth=2): quando aparecem, explique o padrão "recusa-de-recusa":
+      cliente recusa downsell 1, em vez de sair do funil aparece outro popup
+      com produto/preço ainda menor. Estratégia agressiva de retenção.
 
-   3. ORDER BUMPS PRÉ-MARCADOS: se algum popup tem order bumps com `checked=true`,
-      explique o impacto: o cliente clica "UPGRADE NOW!" sem perceber que está
-      aceitando produto adicional. Cite preço total: anunciado + bump. Esse é
-      um sinal AGRAVANTE (não é flag textual mas é prática abusiva clássica).
+   3. PADRÃO DE PREÇO: downsells geralmente têm desconto agressivo vs upsell
+      principal (30-70%+). Comente a relação preço-volume (6 bottles → 3 bottles,
+      etc.).
 
-   4. DOWNSELLS: comente as ofertas de recovery — preços menores, urgência forte
-      ("LAST CHANCE"). Conecte com a estratégia: buyer recusa upsell → vê
-      downsell com 30-70% desconto pra recuperar conversão.
+   4. GAMIFICAÇÃO: se algum popup tem kind=gamification ("SPECIAL GIFT INSIDE",
+      raspadinha), conecte com manipulação psicológica — vitória predeterminada,
+      ativação do circuito de recompensa.
 
-   5. GAMIFICAÇÃO: se há popups de gamificação ("SPECIAL GIFT INSIDE", raspadinha),
-      ative a análise de manipulação psicológica (vitória predeterminada,
-      ativação do circuito de recompensa).
+   5. ORDER BUMPS EM DOWNSELL (raro): se algum downsell tem order bump
+      pré-marcado (atenção: filtrar `is_acceptance=false`), explique — é
+      prática AINDA mais agressiva (cliente "ganhou desconto" no downsell e
+      ainda paga bump extra sem perceber).
 
-   6. TICKET REAL DO FUNIL: some os preços efetivos (com bumps) dos main_upsells +
-      o ticket inicial do checkout. Esse é o **valor potencial total** se cliente
-      aceitar todos os upsells. Compare com o anúncio aprovado pela plataforma
-      (Meta/Google) — divergência grande aqui é base para denúncia.]
+   6. TICKET POTENCIAL TOTAL: some preços efetivos (com bumps) de TODOS os
+      upsells principais das etapas + o ticket inicial. Esse é o valor máximo
+      que o cliente pagaria se aceitasse tudo. Cite-o em comparação ao anúncio
+      aprovado (Meta/Google) — divergência grande aqui é base para denúncia.]
 </section>
 
 <section>
@@ -400,9 +412,9 @@ Cobrado < anunciado NUNCA conta como golpe (sentido inverso ao golpe).
 # REGRAS DE FORMATAÇÃO
 
 - HTML puro (sem markdown, sem <html>/<head>/<body>).
-- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM/NETWORK/DARK_PATTERNS/POPUPS
+- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM/NETWORK/DARK_PATTERNS/DOWNSELLS
   EXATAMENTE como recebidos — não reescreva tabelas nem reordene colunas.
-- Se DARK_PATTERNS ou POPUPS vier vazio (string vazia entre os markers), OMITA
+- Se DARK_PATTERNS ou DOWNSELLS vier vazio (string vazia entre os markers), OMITA
   a section correspondente do relatório por completo — não cole marcadores
   vazios nem escreva "nada detectado" como section solta.
 - Use <section>, <h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>, <code> nas suas seções.
@@ -1272,32 +1284,40 @@ def collect_buygoods_links(page) -> dict[str, str | None]:
 
 
 # ---------------------------------------------------------------------------
-# Onda 5: detecção de popups pré-carregados (main_upsell + downsell + gamificação)
+# Onda 5: separação correta entre UPSELL pós-VSL e DOWNSELL em popup
 # ---------------------------------------------------------------------------
 #
-# Padrão observado em funis BR (GHY/JYT/etc.): a página upsell é uma VSL pura
-# ("Your Order Is Not Complete Yet — Watch This Important Message"). Após o
-# vídeo VSL, a VTurb revela popups pré-carregados no DOM que contêm:
-#   - O upsell PRINCIPAL com preço (ex: "BEST VALUE! 12 BOTTLES TOTAL $1611 $348")
-#     com order bump pré-selecionado (ex: "Add Premium Support $19.95")
-#   - Downsells com preço menor (ex: "LAST CHANCE! 6 BOTTLES $114")
-#   - Gamificação (ex: "SPECIAL GIFT INSIDE — Try Your Luck")
+# Padrão estrutural em funis Elementor BR (validado contra GHY UP1):
 #
-# Todos os popups têm classe contendo `esconder` (português, sinal de origem BR)
-# e ficam com `display:none` até a VTurb decidir mostrar. Como o scraper headless
-# não roda o vídeo (sem audio/codec), o conteúdo só fica visível via force-reveal.
+#   <div class="esconder">              ← UPSELL PRINCIPAL pós-VSL
+#                                         (oferta da própria página, revelada pelo
+#                                          timer da VTurb após pitch.show)
+#   <div class="esconderpopup1">        ← POPUP (downsell ou gamificação)
+#   <div class="esconderpopup2">        ← POPUP (downsell ou gamificação)
+#   ...
 #
-# Estratégia validada empiricamente contra GHY UP1:
-# 1. Force-reveal de todos elementos `[class*=esconder]` (display:block !important).
-# 2. Identifica containers revelados com `$` no texto.
-# 3. Classifica por keyword: main_upsell / downsell / gamification / unknown.
-# 4. Para cada container: extrai preços (heurística CTA/ancora igual ao principal),
-#    botões accept/decline, e ORDER BUMPS (checkbox + texto/preço ancestral).
-# 5. Cada container vira uma sub-etapa com origin reflecting category.
+#   <a class="popupopen1">No thanks...</a>  ← gatilho de esconderpopup1
+#   <a class="popupopen2">No thanks...</a>  ← gatilho de esconderpopup2
+#   ...
 #
-# IMPORTANTE: alguns desses popups são na verdade o upsell PRINCIPAL disfarçado
-# (BEST VALUE = upgrade pro pacote maior). Identificá-los corretamente é essencial
-# para o sistema reportar o preço real do upsell.
+# Correlação `popupopenN ↔ esconderpopupN` é determinística (validada).
+#
+# Estratégia:
+#
+# 1. UPSELL pós-VSL: elemento com classe `esconder` (token isolado, sem sufixo
+#    numérico). Força reveal, valida que não há `popupopenN` apontando para ele,
+#    extrai preço (max non-anchor CTA = preço total agregado), accept_url,
+#    order bumps. Vira `step.advertised_price_usd` da etapa principal.
+#
+# 2. DOWNSELLS: pares (popupopenN, esconderpopupN) numerados. Cada par força
+#    reveal só do esconderpopupN, extrai preço (min non-anchor CTA), accept,
+#    decline_url. Sub-popups (depth=2) detectados quando esconderpopupN contém
+#    outro popupopenM com M≠N.
+#
+# 3. `esconderhtml{N}`: ignorado (CSS A/B rules apenas, sem ofertas).
+#
+# 4. `unknown_hidden_classes`: outras classes esconder* não-padrão são logadas
+#    para investigação futura.
 
 
 FORCE_REVEAL_HIDDEN_JS = r"""
@@ -1329,17 +1349,10 @@ RESTORE_HIDDEN_JS = r"""
 """
 
 
-# Categorias de popup por keyword. Ordem importa: main_upsell tem prioridade
-# (mais específico) sobre gamification (mais genérico).
-POPUP_CATEGORY_KEYWORDS = {
-    "main_upsell": [
-        "best value", "most popular", "recommended", "best deal",
-        "reserved package", "biggest discount", "mais vendido", "melhor oferta",
-    ],
-    "downsell": [
-        "last chance", "wait", "before you go", "final offer",
-        "don't miss", "last opportunity", "última chance", "antes de sair",
-    ],
+# Sub-classificação de DOWNSELL (todos popups são downsell por construção;
+# este dict serve apenas para anotar `kind` quando o conteúdo bater
+# keyword conhecida de gamificação — raspadinha em popup, etc.).
+DOWNSELL_KIND_KEYWORDS = {
     "gamification": [
         "special gift", "try your luck", "spin to win",
         "congratulations", "lucky day", "raspadinha", "roleta",
@@ -1456,96 +1469,354 @@ POPUP_SCOPED_EXTRACT_JS = r"""
     """
 
 
-def detect_decline_popups(page) -> list[dict]:
-    """Detecta popups de downsell escondidos no DOM e revelados pelo botão decline.
+# ---------------------------------------------------------------------------
+# Reveal cirúrgico: só `esconder` puro (upsell pós-VSL), não popups
+# ---------------------------------------------------------------------------
+REVEAL_POST_VSL_OFFER_JS = r"""
+() => {
+    let key = null;
+    document.querySelectorAll('div[class*="esconder"]').forEach((el, idx) => {
+        const classes = Array.from(el.classList || []);
+        const isStrict =
+            classes.includes('esconder') &&
+            !classes.some(c => /^esconderpopup\d+$/.test(c)) &&
+            !classes.some(c => /^esconderhtml\d+$/.test(c));
+        if (!isStrict) return;
+        if (!el.dataset.fnOrigStyle) el.dataset.fnOrigStyle = el.getAttribute('style') || '';
+        el.style.cssText += '; display: block !important; visibility: visible !important; opacity: 1 !important;';
+        if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `postvsl-${idx}`;
+        if (!key) key = el.dataset.fnAnalyzerKey;  // primeiro candidato; geralmente único
+    });
+    return key;
+}
+"""
 
-    Retorna lista de sub-etapas detectadas. Cada sub-etapa tem o mesmo schema
-    de uma etapa normal (step, page_url, advertised_price_usd, accept_url,
-    decline_url, text_excerpt, etc.) mas com origin='popup_modal' indicando
-    como foi detectada.
+REVEAL_ONE_POPUP_JS = r"""
+(targetClass) => {
+    const el = document.querySelector('.' + targetClass);
+    if (!el) return null;
+    if (!el.dataset.fnOrigStyle) el.dataset.fnOrigStyle = el.getAttribute('style') || '';
+    el.style.cssText += '; display: block !important; visibility: visible !important; opacity: 1 !important;';
+    if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `pop-${targetClass}`;
+    return el.dataset.fnAnalyzerKey;
+}
+"""
 
-    Custo: ~+2-3s por etapa onde existe trigger popup.
+# Inventário de classes `esconder*` para detectar variantes novas/não-conhecidas.
+INVENTORY_ESCONDER_CLASSES_JS = r"""
+() => {
+    const known = [];   // categorias esperadas
+    const unknown = [];
+    document.querySelectorAll('[class*="esconder"]').forEach(el => {
+        Array.from(el.classList || []).forEach(c => {
+            if (!c.startsWith('esconder')) return;
+            if (c === 'esconder' || /^esconderpopup\d+$/.test(c) ||
+                /^esconderhtml\d+$/.test(c) || c === 'escondervsl') {
+                known.push(c);
+            } else {
+                unknown.push(c);
+            }
+        });
+    });
+    // Set único de cada
+    return {
+        known: Array.from(new Set(known)).sort(),
+        unknown: Array.from(new Set(unknown)).sort(),
+    };
+}
+"""
+
+
+def _extract_buttons_links(buttons: list, page_url: str) -> tuple[str | None, str | None]:
+    """Decide accept_url e decline_url a partir da lista de botões coletados."""
+    accept_url, decline_url = None, None
+    for b in buttons or []:
+        href = b.get("href") or ""
+        text = (b.get("text") or "").lower()
+        href_l = href.lower()
+        is_accept_url = "buygoods.com/secure/upsell" in href_l
+        is_accept_text = any(t in text for t in (
+            "yes", "add to my order", "upgrade", "get my", "sim, quero",
+            "upgrade now",
+        ))
+        is_decline_text = any(t in text for t in (
+            "no thanks", "no, thanks", "decline", "skip", "não", "no thank you",
+        ))
+        if (is_accept_url or is_accept_text) and not accept_url:
+            accept_url = urljoin(page_url, href) if href else None
+        elif is_decline_text and not decline_url and href:
+            decline_url = urljoin(page_url, href)
+    return accept_url, decline_url
+
+
+def _extract_order_bumps(page, container_key: str) -> list[dict]:
+    """Coleta order bumps (checkbox + label/preço) escopados a um container.
+
+    Cada bump tem flag `is_acceptance` quando o label parece ser aceite de
+    termos/subscrição em vez de oferta adicional (ex: "I accept", "I agree",
+    "Terms of Service"). Esses NÃO devem ser somados ao preço efetivo, mas
+    são mantidos no JSON para o relatório citar como contexto.
+    """
+    try:
+        bumps = page.evaluate(r"""
+        (key) => {
+            const root = document.querySelector(`[data-fn-analyzer-key="${key}"]`);
+            if (!root) return [];
+            const out = [];
+            root.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+                let scope = cb;
+                for (let i = 0; i < 4 && scope.parentElement; i++) {
+                    scope = scope.parentElement;
+                    const txt = (scope.innerText || scope.textContent || '').trim();
+                    if (txt.length > 30 && /\$\d/.test(txt)) break;
+                }
+                const text = (scope.innerText || scope.textContent || '').replace(/\s+/g, ' ').trim();
+                const priceMatch = text.match(/\$\s*(\d+(?:[.,]\d{2})?)/);
+                if (!priceMatch) return;
+                const price = parseFloat(priceMatch[1].replace(',', '.'));
+                if (!isFinite(price)) return;
+                out.push({
+                    id: cb.id || '',
+                    checked: cb.checked,
+                    label: text.slice(0, 200),
+                    price_usd: price,
+                });
+            });
+            return out;
+        }
+        """, container_key) or []
+    except Exception:
+        bumps = []
+
+    # Flag aceite-de-termos: label tem expressão típica e/ou id sugere
+    acceptance_patterns = (
+        "i accept", "i agree", "i confirm", "terms of service",
+        "terms and conditions", "subscription terms", "subsequent",
+        "monthly billing", "auto-renew", "recurring",
+    )
+    for b in bumps:
+        label_lower = (b.get("label") or "").lower()
+        id_lower = (b.get("id") or "").lower()
+        is_acceptance = (
+            any(p in label_lower for p in acceptance_patterns)
+            or "accept-terms" in id_lower
+            or "agree" in id_lower
+        )
+        b["is_acceptance"] = is_acceptance
+    return bumps
+
+
+def _pick_price(prices_raw: list, prefer_max: bool,
+                text_excerpt: str = "") -> tuple[float | None, list[float]]:
+    """Aplica heurística CTA > non-anchor.
+
+    `prefer_max=True` → ticket agregado (upsell): pega max não-âncora-CTA.
+    `prefer_max=False` → ticket promocional (downsell): pega min não-âncora-CTA.
+
+    OVERRIDE para SUBSCRIÇÃO: se o texto do escopo contém padrões de
+    subscrição (ex: "first month and $X subsequent", "monthly", "recurring"),
+    força MIN — porque o preço inicial (primeiro mês) é o que o cliente paga
+    ao aceitar, não o valor recorrente.
+
+    Retorna `(advertised, anchor_values)`.
+    """
+    anchor_values = sorted({
+        round(p["value"], 2) for p in prices_raw
+        if p.get("struck") or p.get("anchor_hint")
+    }, reverse=True)
+    non_anchor_cta = [
+        p["value"] for p in prices_raw
+        if p.get("cta_hint") and not (p.get("struck") or p.get("anchor_hint"))
+    ]
+    non_anchor_all = [
+        p["value"] for p in prices_raw
+        if not (p.get("struck") or p.get("anchor_hint"))
+    ]
+
+    # Override subscrição: detecta "first month and $X subsequent" / "monthly"
+    is_subscription = False
+    if text_excerpt:
+        t = text_excerpt.lower()
+        if ("first month" in t and "subsequent" in t) or "auto-renew" in t \
+                or "monthly billing" in t or "recurring" in t:
+            is_subscription = True
+
+    effective_prefer_max = prefer_max and not is_subscription
+    chooser = max if effective_prefer_max else min
+    if non_anchor_cta:
+        advertised = chooser(non_anchor_cta)
+    elif non_anchor_all:
+        advertised = chooser(non_anchor_all)
+    else:
+        advertised = None
+    return advertised, anchor_values[:5]
+
+
+def extract_post_vsl_upsell_offer(page) -> dict | None:
+    """Detecta a oferta de UPSELL principal revelada após o VSL.
+
+    Padrão Elementor BR (validado contra GHY UP1):
+      <div class="esconder"> ... preço/order bump/aceitar/recusar ... </div>
+    onde `esconder` é token isolado (não `esconderpopup*` nem `esconderhtml*`).
+
+    Anti-correlação: garante que esse container não é alvo de nenhum
+    `popupopen{N}` (esses estão sempre apontando para `esconderpopup{N}`).
+
+    Retorna dict com preço, accept_url, order bumps etc., ou None se nada
+    qualificar.
+    """
+    page_url = page.url
+
+    # 1. Force-reveal só do `esconder` estrito (token isolado, sem sufixo)
+    try:
+        key = page.evaluate(REVEAL_POST_VSL_OFFER_JS)
+    except Exception:
+        key = None
+    if not key:
+        return None
+    page.wait_for_timeout(400)
+
+    # 2. Extrai conteúdo escopado (preços, botões) via JS já existente
+    try:
+        content = page.evaluate(POPUP_SCOPED_EXTRACT_JS, key)
+    except Exception:
+        content = None
+    if not content:
+        return None
+
+    # 3. Heurística de preço: prefer MAX (upsell agregado, ex: $348 total
+    #    vs $29 por garrafa). Subscrições disparam override interno para MIN.
+    prices_raw = content.get("prices_raw") or []
+    text_excerpt = content.get("text_excerpt") or ""
+    advertised, anchor_values = _pick_price(
+        prices_raw, prefer_max=True, text_excerpt=text_excerpt
+    )
+
+    # 4. Botões accept/decline (decline aqui é o "No thanks" da própria página
+    #    do upsell, que abre o popup do downsell na mesma URL)
+    accept_url, decline_url = _extract_buttons_links(
+        content.get("buttons") or [], page_url
+    )
+
+    # 5. Order bumps no escopo do container do upsell principal.
+    #    Aceites de termos (is_acceptance=True) NÃO são somados ao preço —
+    #    eles são caixas obrigatórias de subscrição, não ofertas adicionais.
+    order_bumps = _extract_order_bumps(page, key)
+    bump_total = sum(
+        (b.get("price_usd") or 0)
+        for b in order_bumps
+        if b.get("checked") and not b.get("is_acceptance")
+    )
+    effective_advertised = advertised
+    if advertised is not None and bump_total > 0:
+        effective_advertised = round(advertised + bump_total, 2)
+
+    # 6. Codename do produto via accept_url
+    codename = None
+    if accept_url:
+        try:
+            codename = parse_buygoods_url(accept_url).get("product_codename")
+        except Exception:
+            pass
+
+    return {
+        "origin": "post_vsl_offer",
+        "container_class": "esconder",
+        "page_url": page_url,
+        "title": (content.get("text_excerpt") or "").split("\n")[0][:120] or "Upsell pós-VSL",
+        "advertised_price_usd": advertised,
+        "effective_advertised_usd": effective_advertised,
+        "anchor_prices_usd": anchor_values,
+        "accept_url": accept_url,
+        "decline_url": decline_url,
+        "codename": codename,
+        "text_excerpt": content.get("text_excerpt") or "",
+        "order_bumps": order_bumps,
+        "order_bump_total_pre_selected_usd": (
+            round(bump_total, 2) if bump_total else None
+        ),
+        "risk_flags": detect_risk_flags(content.get("text_excerpt") or ""),
+    }
+
+
+def detect_intra_page_downsells(page) -> list[dict]:
+    """Detecta downsells em popup (acionados por clique em "No Thanks").
+
+    Estratégia: descobre pares numerados `popupopen{N}` ↔ `esconderpopup{N}`,
+    força reveal só do container N, extrai preço/links/bumps escopados.
+
+    Sub-popups (depth=2): quando esconderpopup{N} contém outro popupopen{M}
+    (M ≠ N), o popup M é marcado como filho de N. Profundidade máx = 2.
+
+    Retorna lista ordenada por (depth, popup_number). Sub-popups vêm logo
+    após o pai.
     """
     sub_steps: list[dict] = []
     page_url = page.url
 
-    # 1. Force-reveal de TODOS elementos com classe contendo "esconder"
-    #    (padrão BR pra popups pré-carregados — main_upsell + downsells +
-    #    gamificação). Estado original é salvo via dataset pra restauração.
+    # 1. Discovery: pares (popupopenN, esconderpopupN) e mapping sub-popup
     try:
-        revealed_count = page.evaluate(FORCE_REVEAL_HIDDEN_JS) or 0
-    except Exception:
-        revealed_count = 0
-    if revealed_count == 0:
-        return sub_steps
-    # Espera mínima pro layout assentar após o reveal
-    page.wait_for_timeout(500)
-
-    # 2. Identifica containers `esconder*` com $ no texto + classifica por keyword
-    try:
-        containers = page.evaluate(r"""
-        (categoryKeywords) => {
-            const PRICE_RE = /\$\s*(\d+(?:[.,]\d{2})?)/g;
-            const isStyleVisible = (el) => {
-                for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
-                    try {
-                        const cs = window.getComputedStyle(cur);
-                        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-                    } catch (e) {}
-                }
-                return true;
-            };
-
-            const results = [];
-            document.querySelectorAll('[class*="esconder"]').forEach((el, idx) => {
-                if (!isStyleVisible(el)) return;
-                const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ');
-                if (!text || text.length < 30 || text.length > 2000) return;
-                if (!text.includes('$')) return;
-
-                // Classifica
-                const lower = text.toLowerCase();
-                let category = 'unknown';
-                let matchedKw = null;
-                for (const [cat, keywords] of Object.entries(categoryKeywords)) {
-                    const m = keywords.find(k => lower.includes(k));
-                    if (m) { category = cat; matchedKw = m; break; }
-                }
-
-                if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `esc-${idx}`;
-                results.push({
-                    key: el.dataset.fnAnalyzerKey,
-                    category: category,
-                    matched_keyword: matchedKw,
-                    className: typeof el.className === 'string' ? el.className.slice(0, 160) : '',
-                    text_len: text.length,
+        pairs_info = page.evaluate(r"""
+        () => {
+            const numToTrigger = {};
+            document.querySelectorAll('[class*="popupopen"]').forEach(btn => {
+                Array.from(btn.classList || []).forEach(c => {
+                    const m = c.match(/^popupopen(\d+)$/);
+                    if (m) {
+                        const n = m[1];
+                        if (!numToTrigger[n]) numToTrigger[n] = {
+                            num: n,
+                            text: (btn.innerText || btn.textContent || '').trim().slice(0, 120),
+                        };
+                    }
                 });
             });
-            return results;
+            const numToContainer = {};
+            document.querySelectorAll('[class*="esconderpopup"]').forEach(el => {
+                Array.from(el.classList || []).forEach(c => {
+                    const m = c.match(/^esconderpopup(\d+)$/);
+                    if (m) {
+                        const n = m[1];
+                        if (!numToContainer[n]) numToContainer[n] = {
+                            num: n,
+                            targetClass: 'esconderpopup' + n,
+                        };
+                    }
+                });
+            });
+            // pares válidos: número aparece nos DOIS
+            const pairs = [];
+            Object.keys(numToContainer).forEach(n => {
+                if (numToTrigger[n]) {
+                    pairs.push({
+                        num: n,
+                        trigger_text: numToTrigger[n].text,
+                        target_class: numToContainer[n].targetClass,
+                    });
+                }
+            });
+            // ordenar por número
+            pairs.sort((a, b) => parseInt(a.num) - parseInt(b.num));
+            return pairs;
         }
-        """, POPUP_CATEGORY_KEYWORDS) or []
+        """) or []
     except Exception:
-        containers = []
+        pairs_info = []
 
-    # 3. Dedup: se um container é subset textual de outro (e mesma categoria),
-    #    mantém o de menor escopo (mais específico ao container do popup, não
-    #    container pai genérico).
-    containers.sort(key=lambda c: c["text_len"])
-    seen_keys: set[str] = set()
-    deduped: list[dict] = []
-    for c in containers:
-        if c["key"] in seen_keys:
+    if not pairs_info:
+        return sub_steps
+
+    # 2. Para cada par: revela e extrai
+    extracted: dict[str, dict] = {}  # num → sub_step
+    for pair in pairs_info:
+        target_class = pair["target_class"]
+        try:
+            key = page.evaluate(REVEAL_ONE_POPUP_JS, target_class)
+        except Exception:
+            key = None
+        if not key:
             continue
-        seen_keys.add(c["key"])
-        deduped.append(c)
-    # Prioridade: main_upsell vem primeiro, depois downsell, depois gamification.
-    priority = {"main_upsell": 0, "downsell": 1, "gamification": 2, "unknown": 3}
-    deduped.sort(key=lambda c: (priority.get(c["category"], 9), c["text_len"]))
-
-    # 4. Para cada container deduplicado: extrai conteúdo + order bumps
-    for idx, container in enumerate(deduped):
-        key = container["key"]
-        category = container["category"]
+        page.wait_for_timeout(150)
 
         try:
             content = page.evaluate(POPUP_SCOPED_EXTRACT_JS, key)
@@ -1554,125 +1825,153 @@ def detect_decline_popups(page) -> list[dict]:
         if not content:
             continue
 
-        # accept_url / decline_url no escopo
-        accept_url, decline_url = None, None
-        for b in content.get("buttons") or []:
-            href = b.get("href") or ""
-            text = (b.get("text") or "").lower()
-            href_l = href.lower()
-            is_accept_url = "buygoods.com/secure/upsell" in href_l
-            is_accept_text = any(t in text for t in ("yes", "add to my order",
-                                                     "upgrade", "get my", "sim, quero",
-                                                     "upgrade now"))
-            is_decline_text = any(t in text for t in ("no thanks", "no, thanks", "decline",
-                                                      "skip", "não", "no thank you"))
-            if (is_accept_url or is_accept_text) and not accept_url:
-                accept_url = urljoin(page_url, href) if href else None
-            elif is_decline_text and not decline_url and href:
-                decline_url = urljoin(page_url, href)
-
-        # Preços (mesma heurística do extrator principal)
         prices_raw = content.get("prices_raw") or []
-        anchor_values = sorted({
-            round(p["value"], 2) for p in prices_raw
-            if p.get("struck") or p.get("anchor_hint")
-        }, reverse=True)
-        non_anchor_cta = [
-            p["value"] for p in prices_raw
-            if p.get("cta_hint") and not (p.get("struck") or p.get("anchor_hint"))
-        ]
-        non_anchor_all = [
-            p["value"] for p in prices_raw
-            if not (p.get("struck") or p.get("anchor_hint"))
-        ]
-        # Para main_upsell: MAIOR preço CTA (ex: $348/12 bottles, não $29/bottle)
-        # Para downsell: MENOR preço CTA (preserva heurística antiga)
-        if non_anchor_cta:
-            advertised = max(non_anchor_cta) if category == "main_upsell" else min(non_anchor_cta)
-        elif non_anchor_all:
-            advertised = max(non_anchor_all) if category == "main_upsell" else min(non_anchor_all)
-        else:
-            advertised = None
-
-        # Order bumps: checkbox + label text + preço próximo (extraído via JS escopado)
-        try:
-            order_bumps = page.evaluate(r"""
-            (key) => {
-                const root = document.querySelector(`[data-fn-analyzer-key="${key}"]`);
-                if (!root) return [];
-                const bumps = [];
-                root.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-                    let scope = cb;
-                    for (let i = 0; i < 4 && scope.parentElement; i++) {
-                        scope = scope.parentElement;
-                        const txt = (scope.innerText || scope.textContent || '').trim();
-                        if (txt.length > 30 && /\$\d/.test(txt)) break;
-                    }
-                    const text = (scope.innerText || scope.textContent || '').replace(/\s+/g, ' ').trim();
-                    const priceMatch = text.match(/\$\s*(\d+(?:[.,]\d{2})?)/);
-                    if (!priceMatch) return;
-                    const price = parseFloat(priceMatch[1].replace(',', '.'));
-                    if (!isFinite(price)) return;
-                    bumps.push({
-                        id: cb.id || '',
-                        checked: cb.checked,
-                        label: text.slice(0, 200),
-                        price_usd: price,
-                    });
-                });
-                return bumps;
-            }
-            """, key) or []
-        except Exception:
-            order_bumps = []
-
-        # Soma de order bumps pré-selecionados ao preço anunciado
-        bump_total_pre_selected = sum(
-            (b.get("price_usd") or 0) for b in order_bumps if b.get("checked")
+        text_excerpt_sub = content.get("text_excerpt") or ""
+        advertised, anchor_values = _pick_price(
+            prices_raw, prefer_max=False, text_excerpt=text_excerpt_sub
+        )
+        accept_url, decline_url = _extract_buttons_links(
+            content.get("buttons") or [], page_url
+        )
+        order_bumps = _extract_order_bumps(page, key)
+        bump_total = sum(
+            (b.get("price_usd") or 0)
+            for b in order_bumps
+            if b.get("checked") and not b.get("is_acceptance")
         )
         effective_advertised = advertised
-        if advertised is not None and bump_total_pre_selected > 0:
-            effective_advertised = round(advertised + bump_total_pre_selected, 2)
+        if advertised is not None and bump_total > 0:
+            effective_advertised = round(advertised + bump_total, 2)
 
-        # Step label refletindo categoria
-        category_label = {
-            "main_upsell": "Upsell principal",
-            "downsell": "Downsell",
-            "gamification": "Gamificação",
-            "unknown": "Popup adicional",
-        }.get(category, "Popup")
-        step_label = f"{category_label} {idx + 1}"
+        # Classificação de kind: só para flag de gamificação
+        lower_text = (content.get("text_excerpt") or "").lower()
+        kind = "downsell"
+        kind_keyword = None
+        for cat, keywords in DOWNSELL_KIND_KEYWORDS.items():
+            m = next((k for k in keywords if k in lower_text), None)
+            if m:
+                kind = cat
+                kind_keyword = m
+                break
 
-        sub_step = {
-            "step": step_label,
-            "origin": f"popup_{category}",
-            "category": category,
-            "category_keyword": container.get("matched_keyword"),
+        # Codename do produto via accept_url
+        codename = None
+        if accept_url:
+            try:
+                codename = parse_buygoods_url(accept_url).get("product_codename")
+            except Exception:
+                pass
+
+        extracted[pair["num"]] = {
+            "popup_number": int(pair["num"]),
+            "trigger_class": f"popupopen{pair['num']}",
+            "trigger_text": pair["trigger_text"],
+            "target_class": target_class,
+            "key": key,
+            "kind": kind,
+            "kind_keyword": kind_keyword,
             "page_url": page_url,
-            "title": (content.get("text_excerpt") or "").split("\n")[0][:100] or category_label,
+            "title": (content.get("text_excerpt") or "").split("\n")[0][:120]
+                      or f"Downsell {pair['num']}",
             "advertised_price_usd": advertised,
             "effective_advertised_usd": effective_advertised,
-            "anchor_prices_usd": anchor_values[:5],
+            "anchor_prices_usd": anchor_values,
             "accept_url": accept_url,
             "decline_url": decline_url,
+            "codename": codename,
             "text_excerpt": content.get("text_excerpt") or "",
             "order_bumps": order_bumps,
             "order_bump_total_pre_selected_usd": (
-                round(bump_total_pre_selected, 2) if bump_total_pre_selected else None
+                round(bump_total, 2) if bump_total else None
             ),
-            "popup_container_class": container.get("className"),
             "risk_flags": detect_risk_flags(content.get("text_excerpt") or ""),
         }
-        sub_steps.append(sub_step)
 
-    # 5. Restaura o estado original dos elementos esconder* (não polui DOM
-    #    para outros coletores que rodem depois — extract_dom_signals etc.)
+    if not extracted:
+        return sub_steps
+
+    # 3. Detecta sub-popups: para cada popup, vê se contém outro popupopen{M}
+    #    interno com M ≠ N. M vira filho de N.
+    try:
+        child_map = page.evaluate(r"""
+        (targetClasses) => {
+            const map = {};  // child_num -> parent_num
+            for (const tc of targetClasses) {
+                const container = document.querySelector('.' + tc);
+                if (!container) continue;
+                const parentNum = tc.replace('esconderpopup', '');
+                container.querySelectorAll('[class*="popupopen"]').forEach(btn => {
+                    Array.from(btn.classList || []).forEach(c => {
+                        const m = c.match(/^popupopen(\d+)$/);
+                        if (m && m[1] !== parentNum) {
+                            // primeiro pai ganha — chains > 1 nivel não suportadas
+                            if (!map[m[1]]) map[m[1]] = parentNum;
+                        }
+                    });
+                });
+            }
+            return map;
+        }
+        """, [e["target_class"] for e in extracted.values()]) or {}
+    except Exception:
+        child_map = {}
+
+    # 4. Monta lista ordenada: pais (depth=1) intercalados com filhos (depth=2)
+    parent_nums = sorted(
+        [int(n) for n in extracted.keys() if n not in child_map],
+    )
+    seen: set[int] = set()
+    for parent_num in parent_nums:
+        if parent_num in seen:
+            continue
+        parent_entry = extracted[str(parent_num)]
+        parent_entry["depth"] = 1
+        parent_entry["parent_popup_number"] = None
+        parent_entry["step"] = f"Downsell {parent_num}"
+        parent_entry["origin"] = "decline_popup"
+        sub_steps.append(parent_entry)
+        seen.add(parent_num)
+
+        # Filhos desse pai
+        children_nums = sorted([
+            int(c) for c, p in child_map.items()
+            if int(p) == parent_num and int(c) not in seen
+        ])
+        for child_num in children_nums:
+            child_entry = extracted.get(str(child_num))
+            if not child_entry:
+                continue
+            child_entry["depth"] = 2
+            child_entry["parent_popup_number"] = parent_num
+            child_entry["step"] = f"Downsell {parent_num}.{child_num}"
+            child_entry["origin"] = "decline_popup_nested"
+            sub_steps.append(child_entry)
+            seen.add(child_num)
+
+    # 5. Limpa chaves auxiliares (key, target_class) — não precisam estar no JSON
+    for s in sub_steps:
+        s.pop("key", None)
+        s.pop("target_class", None)
+
+    # 6. Restaura styles
     try:
         page.evaluate(RESTORE_HIDDEN_JS)
     except Exception:
         pass
 
     return sub_steps
+
+
+def inventory_hidden_classes(page) -> dict:
+    """Lista classes `esconder*` conhecidas vs desconhecidas (debug/log).
+
+    Útil para flagrar templates novos (ex: `esconderfooN`, `esconderbar*`)
+    que mereçam investigação manual.
+    """
+    try:
+        return page.evaluate(INVENTORY_ESCONDER_CLASSES_JS) or {"known": [], "unknown": []}
+    except Exception:
+        return {"known": [], "unknown": []}
 
 
 def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict | None:
@@ -1865,47 +2164,82 @@ def scrape_step(browser_context, url: str, step_label: str,
             or parsed_url["product_codename"]
         )
 
-        # Onda 5: detecta popups de downsell (cliques em .popupopen* revelam
-        # modais escondidos com ofertas próprias). Pausa o network listener
-        # durante o clique para não poluir tracking_pixels com requests
-        # disparadas pelo handler do popup.
+        # Onda 5: separação correta entre UPSELL pós-VSL (oferta principal da
+        # página revelada após o vídeo) e DOWNSELLS em popup (acionados por
+        # clique em No Thanks). Pausa o network listener durante a detecção
+        # para não poluir tracking_pixels com requests disparadas pela
+        # interação JS de reveal.
+        post_vsl_offer: dict | None = None
         sub_steps: list[dict] = []
+        hidden_inventory: dict = {"known": [], "unknown": []}
         try:
             page.remove_listener("request", _on_request)
         except Exception:
             pass
         try:
-            sub_steps = detect_decline_popups(page) or []
+            hidden_inventory = inventory_hidden_classes(page)
+        except Exception:
+            pass
+        try:
+            post_vsl_offer = extract_post_vsl_upsell_offer(page)
         except Exception as exc:
-            sub_steps = [{"error": f"falha em detect_decline_popups: {exc}"}]
-        # Re-instala listener (para etapas futuras na mesma page — embora
-        # esta page já vá ser fechada no finally, defensividade).
+            post_vsl_offer = {"error": f"falha em extract_post_vsl_upsell_offer: {exc}"}
+        try:
+            sub_steps = detect_intra_page_downsells(page) or []
+        except Exception as exc:
+            sub_steps = [{"error": f"falha em detect_intra_page_downsells: {exc}"}]
         try:
             page.on("request", _on_request)
         except Exception:
             pass
 
-        # Detecção de "VSL pura": página dominada por player VTurb sem CTA visível
-        # na coleta principal (body curto + advertised null + tem VTurb player).
-        # Padrão GHY/JYT: a página é só "Watch this video", o conteúdo real
-        # (upsell principal com preço, order bump) está nos popups esconder*.
-        # Nesse caso, propagamos o preço do main_upsell sub-etapa para a etapa principal.
+        # Detecção de "VSL pura": página é dominada por player VTurb e o
+        # extrator principal achou pouco/nada na coleta padrão. Padrão
+        # GHY/JYT: a página principal só mostra "Watch this video"; o preço
+        # real do upsell vem do container `esconder` revelado pela VTurb.
         is_vsl_page = (
             len(body_text) < 500
             and price_data["real_advertised_usd"] is None
             and (dom_signals.get("converteai_player_ids") or [])
         )
+
+        # Decide advertised_price_usd final por prioridade:
+        #   1. Se há post_vsl_offer válido E (página é VSL pura OU extrator
+        #      principal não pegou preço): usar preço do upsell pós-VSL.
+        #   2. Caso contrário: manter o do extrator principal.
         effective_advertised = price_data["real_advertised_usd"]
         anchor_prices_used = price_data["anchor_prices_usd"]
         vsl_inferred_from = None
-        if is_vsl_page:
-            # Procura por uma sub-etapa main_upsell para inferir o preço real
-            main_upsells = [s for s in sub_steps if s.get("category") == "main_upsell"]
-            if main_upsells:
-                main = main_upsells[0]
-                effective_advertised = main.get("effective_advertised_usd") or main.get("advertised_price_usd")
-                anchor_prices_used = main.get("anchor_prices_usd") or anchor_prices_used
-                vsl_inferred_from = main.get("step")
+        order_bumps_step: list[dict] = []
+        order_bumps_total: float | None = None
+        post_vsl_codename = None
+        post_vsl_accept_url = None
+        post_vsl_text_excerpt = None
+
+        valid_post_vsl = isinstance(post_vsl_offer, dict) and not post_vsl_offer.get("error")
+        if valid_post_vsl and post_vsl_offer.get("advertised_price_usd") is not None:
+            should_use = is_vsl_page or price_data["real_advertised_usd"] is None
+            if should_use:
+                effective_advertised = post_vsl_offer.get(
+                    "effective_advertised_usd"
+                ) or post_vsl_offer.get("advertised_price_usd")
+                anchor_prices_used = (
+                    post_vsl_offer.get("anchor_prices_usd") or anchor_prices_used
+                )
+                vsl_inferred_from = "post_vsl_offer"
+            order_bumps_step = post_vsl_offer.get("order_bumps") or []
+            order_bumps_total = post_vsl_offer.get("order_bump_total_pre_selected_usd")
+            post_vsl_codename = post_vsl_offer.get("codename")
+            post_vsl_accept_url = post_vsl_offer.get("accept_url")
+            post_vsl_text_excerpt = post_vsl_offer.get("text_excerpt")
+
+        # Codename efetivo: prioriza post_vsl_offer (esse é o codename do upgrade
+        # real), depois accept_url da etapa, depois URL navegada.
+        effective_codename = (
+            post_vsl_codename
+            or (accept_parsed or {}).get("product_codename")
+            or parsed_url["product_codename"]
+        )
 
         step_data.update({
             "title": title,
@@ -1917,8 +2251,12 @@ def scrape_step(browser_context, url: str, step_label: str,
             "anchor_prices_usd": anchor_prices_used,
             "is_vsl_page": is_vsl_page,
             "vsl_inferred_from": vsl_inferred_from,
-            "accept_url": links["accept"],
+            "accept_url": post_vsl_accept_url or links["accept"],
             "decline_url": links["decline"],
+            "order_bumps": order_bumps_step,
+            "order_bump_total_pre_selected_usd": order_bumps_total,
+            "post_vsl_offer": post_vsl_offer,
+            "post_vsl_text_excerpt": post_vsl_text_excerpt,
             "risk_flags": risk,
             "dom_signals": dom_signals,
             "network": network_summary,
@@ -1926,6 +2264,8 @@ def scrape_step(browser_context, url: str, step_label: str,
             "legal_links": legal_links.get("all", []),
             "legal_links_external": legal_links.get("external", []),
             "sub_steps": sub_steps,
+            "hidden_classes_inventory": hidden_inventory,
+            "unknown_hidden_classes": hidden_inventory.get("unknown") or [],
             "text_excerpt": body_text[:1500],
         })
         return step_data
@@ -2239,43 +2579,39 @@ frequentemente operam cross-sell de produtos relacionados no mesmo funil.
 
 
 def _render_sub_step_li(sub: dict) -> str:
-    """Renderiza uma sub-etapa (popup categorizado) como <li> indentada."""
+    """Renderiza um downsell em popup como <li> indentada.
+
+    Sub-popups (depth=2) ficam mais indentados ("↳↳").
+    """
     label = _esc(sub.get("step"))
-    title = _esc(sub.get("title") or "Popup")
-    category = sub.get("category") or "unknown"
-    category_kw = sub.get("category_keyword")
+    title = _esc(sub.get("title") or "Downsell")
+    kind = sub.get("kind") or "downsell"
+    depth = sub.get("depth") or 1
+    codename = sub.get("codename")
     advertised = sub.get("advertised_price_usd")
     effective = sub.get("effective_advertised_usd")
     bumps = sub.get("order_bumps") or []
 
-    # Cor por categoria
-    cat_colors = {
-        "main_upsell": "#ea580c",      # laranja (upsell principal disfarçado)
-        "downsell": "#a855f7",          # roxo
-        "gamification": "#06b6d4",      # ciano
-        "unknown": "#6b7280",           # cinza
-    }
-    cat_labels = {
-        "main_upsell": "Upsell principal (revelado pós-VSL)",
-        "downsell": "Downsell",
-        "gamification": "Gamificação",
-        "unknown": "Popup adicional",
-    }
-    color = cat_colors.get(category, "#6b7280")
-    cat_label = cat_labels.get(category, "Popup")
+    # Cor por kind: downsell roxo, gamificação ciano
+    color = "#06b6d4" if kind == "gamification" else "#a855f7"
+    kind_label = "Gamificação" if kind == "gamification" else "Downsell"
+
+    # Prefixo de indent baseado em depth
+    prefix = "↳↳" if depth >= 2 else "↳"
+    extra_indent = ";margin-left:1.2rem" if depth >= 2 else ""
 
     badge = (
         f'<span style="background:{color};color:#fff;padding:2px 8px;'
         f'border-radius:4px;font-size:0.75em;font-weight:600;'
-        f'text-transform:uppercase">{cat_label}</span>'
+        f'text-transform:uppercase">{kind_label}</span>'
     )
-    if category_kw:
-        badge += f' <span style="color:#9ca3af;font-size:0.85em">(keyword: "{_esc(category_kw)}")</span>'
+    codename_html = f' <code>{_esc(codename)}</code>' if codename else ""
 
-    # Preço com order bump
     advertised_html = f'<code>{_fmt_usd(advertised)}</code>' if advertised is not None else "—"
     if bumps:
-        checked_bumps = [b for b in bumps if b.get("checked")]
+        checked_bumps = [
+            b for b in bumps if b.get("checked") and not b.get("is_acceptance")
+        ]
         bump_total = sum((b.get("price_usd") or 0) for b in checked_bumps)
         if checked_bumps and bump_total > 0:
             bump_names = ", ".join(
@@ -2283,12 +2619,12 @@ def _render_sub_step_li(sub: dict) -> str:
             )
             advertised_html += (
                 f' <span style="color:#dc2626;font-size:0.9em">'
-                f'+ {_fmt_usd(bump_total)} (order bump pré-marcado: {bump_names})</span>'
+                f'+ {_fmt_usd(bump_total)} (order bump: {bump_names})</span>'
                 f' = <strong>{_fmt_usd(effective)}</strong>'
             )
     return f"""
-    <li style="margin-top:0.6rem">
-      <strong>↳ {label} — {title}</strong> {badge}<br>
+    <li style="margin-top:0.6rem{extra_indent}">
+      <strong>{prefix} {label} — {title}</strong>{codename_html} {badge}<br>
       <span style="color:#6b7280">Preço anunciado:</span> {advertised_html}<br>
       <span style="color:#059669">Aceitar:</span> {_link(sub.get("accept_url"))}<br>
       <span style="color:#dc2626">Recusar:</span> {_link(sub.get("decline_url"))}
@@ -2328,29 +2664,48 @@ def render_funnel_map_html(funnel_data: dict) -> str:
                 f'{_link(urls["primary"])}<br>'
             )
 
-        # Sub-etapas (popups) — diferencia main_upsell (laranja) de downsell (roxo)
+        # Sub-etapas: SEMPRE downsells em popup (não há main_upsell em sub_steps;
+        # o upsell principal é o preço da etapa pai, vindo de post_vsl_offer).
         sub_steps = step.get("sub_steps") or []
         sub_html = ""
         valid_subs = [s for s in sub_steps if not s.get("error")]
         if valid_subs:
             sub_lis = "".join(_render_sub_step_li(s) for s in valid_subs)
-            has_main_upsell = any(s.get("category") == "main_upsell" for s in valid_subs)
-            border_color = "#ea580c" if has_main_upsell else "#a855f7"
             sub_html = (
-                f'<ul style="border-left:3px solid {border_color};margin-top:0.5rem;'
+                f'<ul style="border-left:3px solid #a855f7;margin-top:0.5rem;'
                 f'padding-left:0.75rem;list-style:none">{sub_lis}\n  </ul>'
             )
 
-        # Aviso VSL: página principal é vídeo VSL puro, preço inferido do popup
+        # Order bumps da etapa principal (vindos do upsell pós-VSL)
+        step_bumps = step.get("order_bumps") or []
+        checked_step_bumps = [
+            b for b in step_bumps if b.get("checked") and not b.get("is_acceptance")
+        ]
+        bumps_html = ""
+        if checked_step_bumps:
+            bumps_total = sum((b.get("price_usd") or 0) for b in checked_step_bumps)
+            bumps_labels = "; ".join(
+                f"{_esc((b.get('label') or '')[:80])} ({_fmt_usd(b.get('price_usd'))})"
+                for b in checked_step_bumps
+            )
+            bumps_html = (
+                f'<div style="background:#fff7ed;border-left:3px solid #ea580c;'
+                f'padding:6px 10px;margin:6px 0;font-size:0.85em;color:#7c2d12">'
+                f'<strong>Order bump pré-marcado:</strong> {bumps_labels} '
+                f'— somado ao preço, total +{_fmt_usd(bumps_total)}.'
+                f'</div>'
+            )
+
+        # Aviso VSL: página principal é VSL puro, preço inferido do upsell pós-VSL
         vsl_note = ""
         if step.get("is_vsl_page"):
-            from_label = step.get("vsl_inferred_from") or "popup"
+            from_label = step.get("vsl_inferred_from") or "post_vsl_offer"
             vsl_note = (
                 f'<div style="background:#fff7ed;border-left:3px solid #ea580c;'
                 f'padding:6px 10px;margin:6px 0;font-size:0.85em;color:#7c2d12">'
-                f'⚠ <strong>Página é VSL pura</strong> — o conteúdo do upsell '
-                f'(preço, order bumps) é revelado em popup pós-vídeo. '
-                f'Preço acima foi inferido de <em>{_esc(from_label)}</em>.'
+                f'⚠ <strong>Página é VSL pura</strong> — só o vídeo é visível '
+                f'imediatamente. O preço acima é da oferta de upsell revelada '
+                f'após o vídeo (<em>{_esc(from_label)}</em>).'
                 f'</div>'
             )
 
@@ -2360,6 +2715,7 @@ def render_funnel_map_html(funnel_data: dict) -> str:
     {page_section}
     <span style="color:#059669">Aceitar:</span> {_link(step.get("accept_url"))}<br>
     <span style="color:#dc2626">Recusar:</span> {_link(step.get("decline_url"))}
+    {bumps_html}
     {vsl_note}
     {sub_html}
   </li>""")
@@ -2438,7 +2794,8 @@ def render_prices_html(funnel_data: dict) -> str:
       <td>{status}</td>
     </tr>""")
 
-        # Sub-etapas (popups) — diferencia main_upsell de downsell por cor
+        # Sub-etapas: SEMPRE downsells em popup (downsell ou gamificação).
+        # depth=2 (sub-popup) ganha indentação extra.
         for sub in step.get("sub_steps") or []:
             if sub.get("error"):
                 continue
@@ -2447,16 +2804,18 @@ def render_prices_html(funnel_data: dict) -> str:
             sub_effective = sub.get("effective_advertised_usd")
             sub_anchors = sub.get("anchor_prices_usd") or []
             sub_anchors_str = ", ".join(_fmt_usd(a) for a in sub_anchors) if sub_anchors else "—"
-            category = sub.get("category") or "unknown"
-            cat_colors = {
-                "main_upsell": ("#fff7ed", "#ea580c", "Upsell principal"),
-                "downsell": ("#faf5ff", "#a855f7", "Downsell em popup"),
-                "gamification": ("#ecfeff", "#06b6d4", "Gamificação"),
-                "unknown": ("#f9fafb", "#6b7280", "Popup adicional"),
-            }
-            bg, color, label_status = cat_colors.get(category, cat_colors["unknown"])
+            kind = sub.get("kind") or "downsell"
+            depth = sub.get("depth") or 1
+            if kind == "gamification":
+                bg, color, label_status = "#ecfeff", "#06b6d4", "Gamificação"
+            else:
+                bg, color, label_status = "#faf5ff", "#a855f7", "Downsell em popup"
+            indent = "3rem" if depth >= 2 else "1.5rem"
+            prefix = "↳↳" if depth >= 2 else "↳"
             bumps = sub.get("order_bumps") or []
-            checked_bumps = [b for b in bumps if b.get("checked")]
+            checked_bumps = [
+                b for b in bumps if b.get("checked") and not b.get("is_acceptance")
+            ]
             bump_html = ""
             advertised_display = _fmt_usd(sub_advertised)
             if checked_bumps:
@@ -2473,7 +2832,7 @@ def render_prices_html(funnel_data: dict) -> str:
                 )
             rows.append(f"""
     <tr style="background:{bg}">
-      <td style="padding-left:1.5rem">↳ <em>{sub_label}</em> <span style="color:{color};font-size:0.85em">({category})</span></td>
+      <td style="padding-left:{indent}">{prefix} <em>{sub_label}</em></td>
       <td>{_link(sub.get("accept_url"))}{bump_html}</td>
       <td>{advertised_display}</td>
       <td><span style="color:#9ca3af">— (popup intra-página)</span></td>
@@ -3085,11 +3444,11 @@ def render_dark_patterns_html(funnel_data: dict) -> str:
 """.strip()
 
 
-def render_popups_html(funnel_data: dict) -> str:
-    """Bloco: popups pré-carregados (main_upsell + downsell + gamificação).
+def render_downsells_html(funnel_data: dict) -> str:
+    """Bloco: downsells em popup (acionados por clique em No Thanks).
 
-    Cada sub-etapa tem `category` indicando tipo: main_upsell (oferta principal
-    revelada após VSL), downsell (recovery), gamification (raspadinha), unknown.
+    Cada sub-etapa tem `kind` (downsell ou gamification) e `depth` (1 = popup
+    direto da página; 2 = sub-popup, recusa-de-recusa).
     """
     steps = funnel_data.get("steps") or []
     all_subs = []
@@ -3102,90 +3461,86 @@ def render_popups_html(funnel_data: dict) -> str:
     if not all_subs:
         return ""
 
-    # Cards agregados por categoria
-    by_cat: dict[str, list] = {}
+    # Agregados
+    n_downsells = sum(1 for e in all_subs if (e["sub"].get("kind") or "downsell") == "downsell")
+    n_gamification = sum(1 for e in all_subs if e["sub"].get("kind") == "gamification")
+    n_sub_popups = sum(1 for e in all_subs if (e["sub"].get("depth") or 1) >= 2)
     n_with_bumps = 0
     bump_total_sum = 0.0
-    n_main_upsell = 0
     for entry in all_subs:
-        cat = entry["sub"].get("category") or "unknown"
-        by_cat.setdefault(cat, []).append(entry)
-        if cat == "main_upsell":
-            n_main_upsell += 1
         bumps = entry["sub"].get("order_bumps") or []
-        checked = [b for b in bumps if b.get("checked")]
+        checked = [b for b in bumps if b.get("checked") and not b.get("is_acceptance")]
         if checked:
             n_with_bumps += 1
             bump_total_sum += sum((b.get("price_usd") or 0) for b in checked)
 
     cards = f"""
 <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
-  {_card_html("Popups detectados", str(len(all_subs)),
-              "#a855f7" if all_subs else "#111827")}
-  {_card_html("Upsells principais", str(n_main_upsell),
-              "#ea580c" if n_main_upsell else "#111827")}
-  {_card_html("Downsells", str(len(by_cat.get("downsell", []))))}
-  {_card_html("Gamificação", str(len(by_cat.get("gamification", []))))}
-  {_card_html("Order bumps pré-marcados", str(n_with_bumps),
+  {_card_html("Downsells detectados", str(n_downsells),
+              "#a855f7" if n_downsells else "#111827")}
+  {_card_html("Gamificações em popup", str(n_gamification),
+              "#06b6d4" if n_gamification else "#111827")}
+  {_card_html("Sub-popups (recusa de recusa)", str(n_sub_popups),
+              "#a855f7" if n_sub_popups else "#111827")}
+  {_card_html("Downsells com order bump (raro)", str(n_with_bumps),
               "#dc2626" if n_with_bumps else "#059669")}
-  {_card_html("Total $ em bumps", _fmt_usd(bump_total_sum) if bump_total_sum else "—",
+  {_card_html("Total $ em bumps de downsell",
+              _fmt_usd(bump_total_sum) if bump_total_sum else "—",
               "#dc2626" if bump_total_sum else "#111827")}
 </div>
 """.strip()
 
-    # Tabela detalhada
+    # Tabela linear (parent / depth / popup / preço / accept / decline)
     rows = []
-    cat_colors = {
-        "main_upsell": "#ea580c",
-        "downsell": "#a855f7",
-        "gamification": "#06b6d4",
-        "unknown": "#6b7280",
-    }
     for entry in all_subs:
         parent = _esc(entry["parent"])
         sub = entry["sub"]
         sub_label = _esc(sub.get("step"))
-        cat = sub.get("category") or "unknown"
-        color = cat_colors.get(cat, "#6b7280")
-        cat_kw = sub.get("category_keyword") or "—"
+        kind = sub.get("kind") or "downsell"
+        depth = sub.get("depth") or 1
+        codename = sub.get("codename") or "—"
+        if kind == "gamification":
+            color = "#06b6d4"
+            kind_pill = "Gamificação"
+        else:
+            color = "#a855f7"
+            kind_pill = "Downsell"
+        depth_pill = (
+            ' <span style="background:#6b7280;color:#fff;padding:1px 6px;'
+            'border-radius:3px;font-size:0.7em">sub-popup</span>'
+        ) if depth >= 2 else ""
         advertised = sub.get("advertised_price_usd")
         effective = sub.get("effective_advertised_usd")
         anchors = sub.get("anchor_prices_usd") or []
         anchors_str = ", ".join(_fmt_usd(a) for a in anchors) if anchors else "—"
         bumps = sub.get("order_bumps") or []
-        checked_bumps = [b for b in bumps if b.get("checked")]
-        bump_display = "—"
-        if checked_bumps:
-            bump_display = (
-                ", ".join(
-                    f'<code>{_fmt_usd(b.get("price_usd"))}</code>'
-                    for b in checked_bumps
-                )
-                + ' <span style="color:#dc2626;font-size:0.8em">pré-marcado</span>'
-            )
+        checked_bumps = [
+            b for b in bumps if b.get("checked") and not b.get("is_acceptance")
+        ]
         price_display = _fmt_usd(advertised)
         if checked_bumps and effective and effective != advertised:
             price_display = f'{_fmt_usd(advertised)} → <strong>{_fmt_usd(effective)}</strong>'
         rows.append(f"""
     <tr>
       <td>{parent}</td>
-      <td>{sub_label}</td>
-      <td><span style="background:{color};color:#fff;padding:1px 6px;border-radius:3px;font-size:0.75em">{cat}</span></td>
-      <td><code>{_esc(cat_kw)}</code></td>
+      <td>{sub_label}{depth_pill}</td>
+      <td><span style="background:{color};color:#fff;padding:1px 6px;border-radius:3px;font-size:0.75em">{kind_pill}</span></td>
+      <td><code>{_esc(codename)}</code></td>
       <td>{price_display}</td>
       <td style="color:#6b7280">{anchors_str}</td>
-      <td>{bump_display}</td>
       <td>{_link(sub.get("accept_url"))}</td>
+      <td>{_link(sub.get("decline_url"))}</td>
     </tr>""")
 
-    # Excerpts por popup
+    # Excerpts por downsell
     excerpts_html = ""
     for entry in all_subs:
         sub = entry["sub"]
-        cat = sub.get("category") or "unknown"
-        color = cat_colors.get(cat, "#6b7280")
-        bg = {"main_upsell": "#fff7ed", "downsell": "#faf5ff",
-              "gamification": "#ecfeff", "unknown": "#f9fafb"}.get(cat, "#f9fafb")
+        kind = sub.get("kind") or "downsell"
+        color = "#06b6d4" if kind == "gamification" else "#a855f7"
+        bg = "#ecfeff" if kind == "gamification" else "#faf5ff"
+        depth = sub.get("depth") or 1
+        depth_suffix = " (sub-popup, depth=2)" if depth >= 2 else ""
         flags = sub.get("risk_flags") or {}
         flags_html = ""
         if flags:
@@ -3200,17 +3555,25 @@ def render_popups_html(funnel_data: dict) -> str:
         if bumps:
             items = "".join(
                 f'<li>{"✓ " if b.get("checked") else "☐ "}'
+                f'{"<em>(aceite)</em> " if b.get("is_acceptance") else ""}'
                 f'{_esc((b.get("label") or "")[:120])} — <code>{_fmt_usd(b.get("price_usd"))}</code></li>'
                 for b in bumps
             )
-            bumps_html = f"<p style='margin:0.4rem 0'><strong>Order bumps:</strong></p><ul>{items}</ul>"
+            bumps_html = f"<p style='margin:0.4rem 0'><strong>Checkboxes detectados:</strong></p><ul>{items}</ul>"
         text = (sub.get("text_excerpt") or "").strip()[:500]
+        trigger = (sub.get("trigger_text") or "")[:120]
+        trigger_html = (
+            f'<p style="margin:0 0 0.4rem;color:#6b7280;font-size:0.85em">'
+            f'Gatilho ({_esc(sub.get("trigger_class") or "")}): "{_esc(trigger)}"'
+            f'</p>'
+        ) if trigger else ""
         excerpts_html += f"""
 <div style="background:{bg};border-left:3px solid {color};padding:0.8rem 1rem;margin:0.8rem 0">
   <p style="margin:0 0 0.4rem">
-    <strong>{_esc(entry['parent'])} → {_esc(sub.get('step'))}</strong>
-    <span style="background:{color};color:#fff;padding:1px 8px;border-radius:3px;font-size:0.7em;margin-left:0.5rem">{cat}</span>
+    <strong>{_esc(entry['parent'])} → {_esc(sub.get('step'))}{depth_suffix}</strong>
+    <span style="background:{color};color:#fff;padding:1px 8px;border-radius:3px;font-size:0.7em;margin-left:0.5rem">{kind}</span>
   </p>
+  {trigger_html}
   <p style="margin:0 0 0.4rem;color:#4b5563;font-size:0.9em">{_esc(text)}</p>
   {bumps_html}
   {flags_html}
@@ -3218,20 +3581,21 @@ def render_popups_html(funnel_data: dict) -> str:
 """.strip()
 
     return f"""
-<h2>Popups pré-carregados (main upsell + downsells + gamificação)</h2>
+<h2>Downsells em popup (sub-etapas intra-página)</h2>
 <p style="font-size:0.85rem;color:#6b7280">
-Em funis BR (GHY, JYT, etc.), a página upsell costuma ser apenas VSL.
-O conteúdo REAL — incluindo o upsell principal com preço, order bumps
-pré-marcados, e downsells de recovery — fica em popups escondidos no DOM
-(classes <code>esconder*</code>), revelados pela VTurb após o vídeo. O
-sistema força a revelação desses popups e os classifica por keyword.
+Estes são popups acionados quando o usuário clica em "No Thanks" na oferta
+do upsell principal. Cada par <code>popupopen{{N}} ↔ esconderpopup{{N}}</code>
+foi descoberto deterministicamente. Sub-popups (depth=2) aparecem quando
+um popup tem dentro outro <code>popupopen</code> — recusa-de-recusa.
+A oferta de UPSELL principal NÃO aparece aqui (está no preço da etapa pai,
+vinda do container <code>esconder</code> revelado após a VSL).
 </p>
 {cards}
 <table>
   <thead>
     <tr>
-      <th>Etapa pai</th><th>Popup</th><th>Categoria</th><th>Keyword</th>
-      <th>Preço (com bump)</th><th>Âncoras</th><th>Order bumps</th><th>Aceitar</th>
+      <th>Etapa pai</th><th>Popup</th><th>Tipo</th><th>Codename</th>
+      <th>Preço (com bump)</th><th>Âncoras</th><th>Aceitar</th><th>Recusar</th>
     </tr>
   </thead>
   <tbody>{"".join(rows)}
@@ -3252,7 +3616,7 @@ def render_factual_blocks(funnel_data: dict) -> dict:
         "cloaking_dom_html": render_cloaking_dom_html(funnel_data),
         "network_html": render_network_html(funnel_data),
         "dark_patterns_html": render_dark_patterns_html(funnel_data),
-        "popups_html": render_popups_html(funnel_data),
+        "downsells_html": render_downsells_html(funnel_data),
     }
 
 
@@ -3300,9 +3664,9 @@ def generate_report(funnel_data: dict) -> str:
         "<<<DARK_PATTERNS>>>\n"
         f"{blocks['dark_patterns_html']}\n"
         "<<</DARK_PATTERNS>>>\n\n"
-        "<<<POPUPS>>>\n"
-        f"{blocks['popups_html']}\n"
-        "<<</POPUPS>>>\n\n"
+        "<<<DOWNSELLS>>>\n"
+        f"{blocks['downsells_html']}\n"
+        "<<</DOWNSELLS>>>\n\n"
         "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
         f"```json\n{payload}\n```"
     )
