@@ -1928,15 +1928,28 @@ def detect_intra_page_downsells(page) -> list[dict]:
         if advertised is not None and bump_total > 0:
             effective_advertised = round(advertised + bump_total, 2)
 
-        # Classificação de kind: só para flag de gamificação
+        # Classificação de kind:
+        # - Default: "downsell"
+        # - "gamification" só quando o popup tem keyword de raspadinha/roleta
+        #   E NÃO tem accept_url BuyGoods com preço (i.e., é só wrapper visual
+        #   sem oferta real). Quando há accept BuyGoods + preço extraído, a
+        #   gamificação é só apresentação — a oferta real é downsell.
         lower_text = (content.get("text_excerpt") or "").lower()
         kind = "downsell"
         kind_keyword = None
+        has_real_offer = (
+            advertised is not None
+            and accept_url is not None
+            and "buygoods.com/secure/upsell" in accept_url.lower()
+        )
         for cat, keywords in DOWNSELL_KIND_KEYWORDS.items():
             m = next((k for k in keywords if k in lower_text), None)
             if m:
-                kind = cat
+                # Marca keyword detectada (sinal de gamificação como wrapper),
+                # mas só vira kind=gamification se NÃO houver oferta real.
                 kind_keyword = m
+                if not has_real_offer:
+                    kind = cat
                 break
 
         # Codename do produto via accept_url
