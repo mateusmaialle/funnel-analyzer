@@ -61,19 +61,53 @@ RISK_KEYWORDS = {
     ],
 }
 
+# Domínios e padrões de path para classificar requests como pixels/tracking.
+TRACKING_HOST_FRAGMENTS = (
+    "tracking.buygoods.com", "display.buygoods.com",
+    "connect.facebook.net", "facebook.com/tr",
+    "google-analytics.com", "googletagmanager.com",
+    "doubleclick.net", "googleads.g.doubleclick.net",
+    "stats.g.doubleclick.net", "analytics.tiktok.com",
+    "ct.pinterest.com",
+)
+TRACKING_PATH_PATTERNS = (
+    re.compile(r"/_edge/collect", re.IGNORECASE),
+    re.compile(r"/track(?:/|\?)", re.IGNORECASE),
+    re.compile(r"/pixel(?:/|\?)", re.IGNORECASE),
+    re.compile(r"/collect(?:\.php|\?)", re.IGNORECASE),
+    re.compile(r"/beacon(?:/|\?)", re.IGNORECASE),
+    re.compile(r"/fingerprint(?:/|\?)", re.IGNORECASE),
+)
+
+# Padrões para detectar PII em URLs (pixels e tracking de terceiros).
+PII_PATTERNS = {
+    "email": re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),
+    "phone_us": re.compile(r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b"),
+    "zip_us": re.compile(r"(?:^|[?&])(?:zip|postal_code|cep)=\d{5}", re.IGNORECASE),
+    "creditcards_name": re.compile(r"(?:^|[?&])creditcards_name=", re.IGNORECASE),
+    "firstname": re.compile(r"(?:^|[?&])(?:firstname|first_name|fname|nome)=", re.IGNORECASE),
+    "lastname": re.compile(r"(?:^|[?&])(?:lastname|last_name|lname|sobrenome)=", re.IGNORECASE),
+    "address": re.compile(r"(?:^|[?&])(?:address|endereco|street)=", re.IGNORECASE),
+    "city": re.compile(r"(?:^|[?&])(?:city|cidade)=", re.IGNORECASE),
+}
+
 SYSTEM_PROMPT = """Você é um analista sênior de funis BuyGoods e detecção de práticas abusivas.
 Está produzindo um relatório técnico DETALHADO em português brasileiro para o time
 de inteligência de mercado. O leitor é avançado e quer profundidade — não cliente final.
 
 # COMO O RELATÓRIO É MONTADO
 
-O sistema já gerou DETERMINISTICAMENTE 5 blocos HTML factuais que você receberá no
+O sistema já gerou DETERMINISTICAMENTE 7 blocos HTML factuais que você receberá no
 user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
   - VALIDATION — tabela com 4 checks de coerência do funil
   - FUNNEL_MAP — árvore de etapas com links Página/Aceitar/Recusar
   - PRICES — tabela preço anunciado vs cobrado por etapa + lista de discrepâncias
   - RISK_FLAGS — flags textuais agrupadas por categoria
   - CLOAKING_DOM — cards + tabela + listas de cloaking e sinais DOM
+  - NETWORK — cards + tabela + listas de pixels, PII vazada, cookies, links legais descolados
+  - DARK_PATTERNS — cards + tabela de gamificação e indícios de origem PT-BR
+    (pode vir VAZIO se nenhum sinal foi detectado — neste caso, omita a section
+    correspondente do relatório em vez de colar marcador vazio)
 
 Você NÃO precisa reescrever esses blocos — eles já vêm prontos. Sua tarefa é INTERCALAR
 análise narrativa profunda entre eles e abrir/fechar com seções autorais.
@@ -168,6 +202,72 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
 </section>
 
 <section>
+  [COLE AQUI O BLOCO NETWORK exatamente como recebido]
+
+  <h3>Análise de coleta de dados e tracking</h3>
+  [3-5 parágrafos cobrindo:
+
+   1. VOLUME E NATUREZA DO TRACKING: quantos pixels foram detectados, de quem
+      (Meta/Facebook, Google Analytics/Tag Manager, BuyGoods, scripts próprios
+      do funil). Distinga pixels "esperados" (Meta Pixel, GA — qualquer e-commerce
+      sério tem) de pixels "suspeitos" (próprios em endpoints como /_edge/collect.php,
+      domínios desconhecidos).
+
+   2. PII VAZADA PARA TERCEIROS: se houver registros em pii_exfiltration, descreva
+      EXATAMENTE quais campos (nome, email, endereço, telefone, valor cobrado) estão
+      sendo enviados, para QUAIS domínios, e a gravidade. Cite que isso costuma violar
+      LGPD (Brasil) / GDPR (UE) / CCPA (Califórnia) quando há consentimento ausente
+      ou implícito. Se nenhuma PII vazou, dispense em 1 frase.
+
+   3. COOKIES PERSISTENTES E STORAGE: avalie cookies sem httpOnly/secure (acessíveis
+      a JS de terceiros), domínios externos definindo cookies (rastreamento
+      cross-site), chaves de localStorage que pareçam relacionadas a tracking
+      (ex: _fbp, _ga, fingerprints).
+
+   4. DOMÍNIOS LEGAIS DESCOLADOS: se Termos/Privacidade/Reembolso apontam para
+      domínio diferente do funil (ex: yourorderwasconfirmed.com), explique por que
+      isso é red flag: separa vendedor aparente de quem hospeda os documentos legais,
+      dificulta responsabilização e indica template reutilizado por múltiplos produtos.
+
+   5. SIGNIFICADO AGREGADO: quantos domínios externos no total — funil "limpo"
+      tipicamente tem 3-6 (CDN, analytics, pixel); funil agressivo passa de 15
+      e mistura tracking, fingerprinting e revenda de dados.
+
+   Se TUDO veio limpo (sem pixels suspeitos, sem PII vazada, sem cookies inseguros,
+   sem domínios legais descolados), escreva 2 parágrafos confirmando ausência de
+   coleta agressiva — funil opera com tracking padrão de e-commerce.]
+</section>
+
+<section>
+  [COLE AQUI O BLOCO DARK_PATTERNS exatamente como recebido — SE VAZIO, OMITA
+  esta section inteira em vez de colar marcador vazio]
+
+  <h3>Análise de dark patterns e origem técnica</h3>
+  [2-4 parágrafos:
+
+   1. GAMIFICAÇÃO (se detectada): explique o padrão. Raspadinhas, roletas e "spin
+      to win" com vitória predeterminada são manipulação psicológica clássica
+      (ativam circuito de recompensa do cérebro; o cliente sente que "ganhou" um
+      desconto especial, mas todos os usuários "ganham"). Cite as classes encontradas
+      e onde o texto pré-renderizado de vitória apareceu. Conecte com o funil:
+      gamificação é tipicamente usada PRÉ-compra ou em popup de "WAIT! Antes de
+      sair" para forçar conversão.
+
+   2. INDÍCIOS DE ORIGEM PT-BR (se detectados): a presença de comentários em
+      português brasileiro no JS inline é prova FORTE de que o desenvolvimento
+      foi nacional. Cite literalmente os comentários encontrados. Relevância
+      jurisdicional: LGPD aplicável independentemente do gateway de pagamento
+      ser US (BuyGoods); CDC art. 37 sobre publicidade enganosa; Procon e
+      SENACON têm autoridade. Em afiliados BR, esse padrão é recorrente
+      (suplementos, emagrecimento, finanças) usando BuyGoods como gateway
+      internacional para fugir de gateways BR mais regulados.
+
+   3. PERFIL TÉCNICO COMBINADO: se gamificação + PT-BR + cloaking aparecem juntos,
+      é assinatura de equipe técnica brasileira sofisticada operando funil afiliado.
+      Se aparecem isoladamente, comente o que isso indica do nível de profissionalização.]
+</section>
+
+<section>
   <h2>Insights cruzados</h2>
   [3-5 parágrafos AUTORAIS — esta é a sua análise estratégica, não derivada mecanicamente
   dos dados. Conecte sinais entre seções:
@@ -217,8 +317,11 @@ Cobrado < anunciado NUNCA conta como golpe (sentido inverso ao golpe).
 # REGRAS DE FORMATAÇÃO
 
 - HTML puro (sem markdown, sem <html>/<head>/<body>).
-- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM EXATAMENTE
-  como recebidos — não reescreva tabelas nem reordene colunas.
+- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM/NETWORK/DARK_PATTERNS
+  EXATAMENTE como recebidos — não reescreva tabelas nem reordene colunas.
+- Se DARK_PATTERNS vier vazio (string vazia entre os markers), OMITA a section
+  correspondente do relatório por completo — não cole marcadores vazios nem
+  escreva "nada detectado" como section solta.
 - Use <section>, <h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>, <code> nas suas seções.
 - Português brasileiro, registro técnico mas legível.
 - Pode usar adjetivos quando justificados por dados — não seja artificialmente seco.
@@ -589,6 +692,32 @@ EXTRACT_DOM_SIGNALS_JS = r"""
     const silentBeaconHits = (inlineJoined.match(/\b(?:sendBeacon|navigator\.sendBeacon)\b/g) || []).length;
     const keepaliveFetchHits = (inlineJoined.match(/keepalive\s*:\s*true/g) || []).length;
 
+    // Onda 4 — Gamificação / scratch card / roleta
+    const canvasCount = document.querySelectorAll("canvas").length;
+    const gamifiedClassesRaw = Array.from(document.querySelectorAll(
+        "[class*='scratch'],[class*='spin'],[class*='wheel'],[class*='prize'],[class*='raspadinha']"
+    )).slice(0, 20).map(el => el.className || "");
+    const bodyText = document.body ? (document.body.innerText || "") : "";
+    const predeterminedWin = /\b(CONGRATULATIONS|YOU\s*WON|PARAB[ÉE]NS|VOC[ÊE]\s*GANHOU|WINNER|VENCEDOR)\b/i
+        .test(bodyText);
+
+    // Onda 4 — Indicadores de origem PT-BR no JS inline
+    const ptBrTermsRe = /\b(função|fun[çc][ãa]o|mostra|esconde|esconder|mostrar|botão|botao|clique|popup|nome|valor|carrinho|comprar)\b/i;
+    const commentRe = /\/\/([^\n]+)/g;
+    const ptBrComments = [];
+    let cm;
+    while ((cm = commentRe.exec(inlineJoined)) !== null) {
+        const comment = cm[1].trim();
+        if (comment && ptBrTermsRe.test(comment)) {
+            ptBrComments.push(comment.slice(0, 140));
+            if (ptBrComments.length >= 25) break;
+        }
+    }
+    // Também conta tokens PT-BR no código (fora de comentários)
+    const ptBrTokenCount = (inlineJoined.match(
+        /\b(função|fun[çc][ãa]o|botão|botao|clique|carrinho)\b/gi
+    ) || []).length;
+
     return {
         scripts_inline_count: inlineScripts.length,
         scripts_external: externalScripts.slice(0, 50),  // limite p/ payload
@@ -603,6 +732,16 @@ EXTRACT_DOM_SIGNALS_JS = r"""
         silent_beacon_calls: silentBeaconHits,
         keepalive_fetch_calls: keepaliveFetchHits,
         html_size_bytes: docHtml.length,
+        gamification: {
+            canvas_count: canvasCount,
+            gamified_classes: gamifiedClassesRaw,
+            predetermined_win_text: predeterminedWin,
+        },
+        ptbr_indicators: {
+            comments: ptBrComments,
+            comments_count: ptBrComments.length,
+            ptbr_token_count: ptBrTokenCount,
+        },
     };
 }
 """
@@ -756,6 +895,173 @@ def detect_risk_flags(text: str) -> dict[str, list[str]]:
         if hits:
             detected[category] = hits
     return detected
+
+
+# ---------------------------------------------------------------------------
+# Onda 3: classificação de requests de rede + PII + cookies + links legais
+# ---------------------------------------------------------------------------
+
+def classify_request_url(req_url: str) -> dict:
+    """Classifica uma URL de request: é pixel de tracking? tem PII? qual host?
+
+    Retorna:
+        {
+            "is_tracking": bool,
+            "tracking_reason": str | None,  # qual fragmento bateu
+            "pii_fields": list[str],  # quais categorias de PII presentes na URL
+            "host": str,
+        }
+    """
+    url_lower = (req_url or "").lower()
+    host = ""
+    try:
+        host = (urlparse(req_url).netloc or "").lower()
+    except Exception:
+        pass
+
+    is_tracking = False
+    tracking_reason = None
+    for fragment in TRACKING_HOST_FRAGMENTS:
+        if fragment in url_lower:
+            is_tracking = True
+            tracking_reason = fragment
+            break
+    if not is_tracking:
+        for pattern in TRACKING_PATH_PATTERNS:
+            if pattern.search(req_url or ""):
+                is_tracking = True
+                tracking_reason = pattern.pattern
+                break
+
+    pii_fields = [
+        name for name, pattern in PII_PATTERNS.items()
+        if pattern.search(req_url or "")
+    ]
+
+    return {
+        "is_tracking": is_tracking,
+        "tracking_reason": tracking_reason,
+        "pii_fields": pii_fields,
+        "host": host,
+    }
+
+
+def summarize_network_activity(requests_log: list[dict], page_host: str) -> dict:
+    """Agrega requests capturadas por um listener em buckets de análise."""
+    tracking_pixels = []
+    pii_exfiltration = []
+    external_domains: set[str] = set()
+    seen_tracking_urls: set[str] = set()
+    seen_pii_urls: set[str] = set()
+
+    for req in requests_log:
+        classification = req.get("classification") or {}
+        host = classification.get("host") or ""
+        url = req.get("url") or ""
+
+        if host and page_host and host != page_host:
+            external_domains.add(host)
+
+        if classification.get("is_tracking"):
+            if url not in seen_tracking_urls:
+                seen_tracking_urls.add(url)
+                tracking_pixels.append({
+                    "url": url,
+                    "host": host,
+                    "method": req.get("method"),
+                    "reason": classification.get("tracking_reason"),
+                    "pii_fields": classification.get("pii_fields") or [],
+                })
+
+        if classification.get("pii_fields"):
+            if url not in seen_pii_urls:
+                seen_pii_urls.add(url)
+                pii_exfiltration.append({
+                    "url": url,
+                    "host": host,
+                    "pii_fields": classification.get("pii_fields"),
+                })
+
+    return {
+        "all_requests_count": len(requests_log),
+        "tracking_pixels": tracking_pixels[:50],  # truncar p/ não inflar
+        "tracking_pixels_count": len(tracking_pixels),
+        "pii_exfiltration": pii_exfiltration[:50],
+        "pii_exfiltration_count": len(pii_exfiltration),
+        "external_domains": sorted(external_domains)[:50],
+        "external_domains_count": len(external_domains),
+    }
+
+
+def collect_cookies_storage(browser_context, page) -> dict:
+    """Lê cookies (filtrados) + chaves de localStorage/sessionStorage."""
+    cookies_out = []
+    try:
+        for c in browser_context.cookies():
+            cookies_out.append({
+                "name": c.get("name"),
+                "domain": c.get("domain"),
+                "secure": bool(c.get("secure")),
+                "httpOnly": bool(c.get("httpOnly")),
+                "sameSite": c.get("sameSite", "—"),
+                "expires_ts": c.get("expires"),
+            })
+    except Exception:
+        pass
+
+    storage = {"localStorage_keys": [], "sessionStorage_keys": []}
+    try:
+        storage = page.evaluate("""() => ({
+            localStorage_keys: Object.keys(localStorage || {}),
+            sessionStorage_keys: Object.keys(sessionStorage || {})
+        })""") or storage
+    except Exception:
+        pass
+
+    return {"cookies": cookies_out[:80], "storage": storage}
+
+
+LEGAL_LINKS_JS = r"""
+() => {
+    const LEGAL_HINTS = ["terms", "privacy", "refund", "disclaimer",
+                          "política", "politica", "termos", "privacidade",
+                          "reembolso", "devolução", "devolucao"];
+    const results = [];
+    document.querySelectorAll("a[href]").forEach(a => {
+        const text = (a.innerText || "").toLowerCase().trim();
+        const href = a.href || "";
+        if (!href.startsWith("http")) return;
+        const matched = LEGAL_HINTS.filter(h => text.includes(h));
+        if (matched.length) {
+            results.push({
+                text: (a.innerText || "").trim().slice(0, 80),
+                href: href,
+                hint: matched[0]
+            });
+        }
+    });
+    return results.slice(0, 30);
+}
+"""
+
+
+def collect_legal_links(page) -> dict:
+    """Identifica links legais e quais apontam para domínio externo ao da página."""
+    page_host = (urlparse(page.url).netloc or "").lower()
+    all_links: list[dict] = []
+    external_links: list[dict] = []
+    try:
+        raw = page.evaluate(LEGAL_LINKS_JS) or []
+        for link in raw:
+            href = link.get("href") or ""
+            link_host = (urlparse(href).netloc or "").lower()
+            entry = {**link, "host": link_host}
+            all_links.append(entry)
+            if link_host and link_host != page_host:
+                external_links.append(entry)
+    except Exception:
+        pass
+    return {"all": all_links, "external": external_links}
 
 
 def collect_buygoods_links(page) -> dict[str, str | None]:
@@ -925,6 +1231,27 @@ def scrape_step(browser_context, url: str, step_label: str,
     no relatório para o usuário clicar. Se omitida, usa `url`.
     """
     page = browser_context.new_page()
+
+    # Onda 3: network listener — instala ANTES do goto para capturar requests
+    # da página inteira (inclusive 3rd party). Apenas na visita principal —
+    # cloaking_probe e fetch_fallback_real_price continuam sem listener.
+    requests_log: list[dict] = []
+
+    def _on_request(req):
+        try:
+            req_url = req.url
+            classification = classify_request_url(req_url)
+            requests_log.append({
+                "url": req_url,
+                "method": req.method,
+                "resource_type": req.resource_type,
+                "classification": classification,
+            })
+        except Exception:
+            pass
+
+    page.on("request", _on_request)
+
     step_data: dict = {
         "step": step_label,
         "page_url": page_url or url,
@@ -939,10 +1266,14 @@ def scrape_step(browser_context, url: str, step_label: str,
         title = page.title()
 
         parsed_url = parse_buygoods_url(page.url)
+        page_host = (urlparse(page.url).netloc or "").lower()
         price_data = extract_prices_structured(page)
         dom_signals = extract_dom_signals(page)
         links = collect_buygoods_links(page)
         risk = detect_risk_flags(body_text)
+        network_summary = summarize_network_activity(requests_log, page_host)
+        cookies_storage = collect_cookies_storage(browser_context, page)
+        legal_links = collect_legal_links(page)
 
         # Para coerência: se accept_url é checkout/upsell BuyGoods, extrai params dele
         # (é onde aparece o product_codename do upsell — sem isso, etapas que não navegam
@@ -968,6 +1299,10 @@ def scrape_step(browser_context, url: str, step_label: str,
             "decline_url": links["decline"],
             "risk_flags": risk,
             "dom_signals": dom_signals,
+            "network": network_summary,
+            "cookies_storage": cookies_storage,
+            "legal_links": legal_links.get("all", []),
+            "legal_links_external": legal_links.get("external", []),
             "text_excerpt": body_text[:1500],
         })
         return step_data
@@ -978,6 +1313,10 @@ def scrape_step(browser_context, url: str, step_label: str,
         step_data["error"] = f"erro: {exc}"
         return step_data
     finally:
+        try:
+            page.remove_listener("request", _on_request)
+        except Exception:
+            pass
         page.close()
 
 
@@ -1445,29 +1784,19 @@ def render_cloaking_dom_html(funnel_data: dict) -> str:
       <td>{len(ds.get("converteai_player_ids") or [])}</td>
     </tr>""")
 
-    # Cards agregados
-    def card(title: str, value: str, color: str = "#111827") -> str:
-        return (
-            f'<div style="flex:1;min-width:160px;background:#f9fafb;border:1px solid #e5e7eb;'
-            f'border-radius:8px;padding:12px 14px">'
-            f'<div style="font-size:0.75rem;color:#6b7280;text-transform:uppercase;'
-            f'letter-spacing:0.05em;margin-bottom:4px">{html.escape(title)}</div>'
-            f'<div style="font-size:1.3rem;font-weight:700;color:{color}">{value}</div>'
-            f'</div>'
-        )
-
+    # Cards agregados (reusa _card_html global)
     cards = f"""
 <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
-  {card("Etapas com cloaking", f"{cloaking_count} / {len(steps)}",
-        "#dc2626" if cloaking_count else "#059669")}
-  {card("Classes copy-*", str(len(all_copy_classes)),
-        "#dc2626" if all_copy_classes else "#059669")}
-  {card("Players VTurb distintos", str(len(all_players)),
-        "#f59e0b" if len(all_players) > 1 else "#111827")}
-  {card("Elementos ocultos (total)", str(total_hidden))}
-  {card("Iframes externos", str(len(all_iframes)))}
-  {card("Endpoints de coleta", str(len(all_exfil)),
-        "#dc2626" if all_exfil else "#059669")}
+  {_card_html("Etapas com cloaking", f"{cloaking_count} / {len(steps)}",
+              "#dc2626" if cloaking_count else "#059669")}
+  {_card_html("Classes copy-*", str(len(all_copy_classes)),
+              "#dc2626" if all_copy_classes else "#059669")}
+  {_card_html("Players VTurb distintos", str(len(all_players)),
+              "#f59e0b" if len(all_players) > 1 else "#111827")}
+  {_card_html("Elementos ocultos (total)", str(total_hidden))}
+  {_card_html("Iframes externos", str(len(all_iframes)))}
+  {_card_html("Endpoints de coleta", str(len(all_exfil)),
+              "#dc2626" if all_exfil else "#059669")}
 </div>
 """.strip()
 
@@ -1532,6 +1861,338 @@ def render_cloaking_dom_html(funnel_data: dict) -> str:
 """.strip()
 
 
+def _card_html(title: str, value: str, color: str = "#111827") -> str:
+    """Cartão usado nos sumários agregados (Onda 2/3/4)."""
+    return (
+        f'<div style="flex:1;min-width:160px;background:#f9fafb;border:1px solid #e5e7eb;'
+        f'border-radius:8px;padding:12px 14px">'
+        f'<div style="font-size:0.75rem;color:#6b7280;text-transform:uppercase;'
+        f'letter-spacing:0.05em;margin-bottom:4px">{html.escape(title)}</div>'
+        f'<div style="font-size:1.3rem;font-weight:700;color:{color}">{value}</div>'
+        f'</div>'
+    )
+
+
+def render_network_html(funnel_data: dict) -> str:
+    """Bloco: tracking, PII vazada, cookies, domínios legais descolados."""
+    steps = funnel_data.get("steps") or []
+    if not steps:
+        return "<h2>Coleta de dados e tracking</h2><p>Sem etapas coletadas.</p>"
+
+    # Agregação por funil
+    total_requests = 0
+    all_pixels: list[dict] = []
+    seen_pixel_urls: set[str] = set()
+    all_pii: list[dict] = []
+    seen_pii_urls: set[str] = set()
+    all_ext_domains: set[str] = set()
+    all_cookies: list[dict] = []
+    seen_cookies: set[tuple[str, str]] = set()
+    legal_external_total: list[dict] = []
+    seen_legal: set[str] = set()
+    storage_keys_local: set[str] = set()
+    storage_keys_session: set[str] = set()
+
+    rows = []
+    for step in steps:
+        label = _esc(step.get("step"))
+        net = step.get("network") or {}
+        cookies = (step.get("cookies_storage") or {}).get("cookies") or []
+        storage = (step.get("cookies_storage") or {}).get("storage") or {}
+        legal_ext = step.get("legal_links_external") or []
+
+        total_requests += int(net.get("all_requests_count") or 0)
+
+        for px in net.get("tracking_pixels") or []:
+            url = px.get("url") or ""
+            if url and url not in seen_pixel_urls:
+                seen_pixel_urls.add(url)
+                all_pixels.append({**px, "step": step.get("step")})
+
+        for ex in net.get("pii_exfiltration") or []:
+            url = ex.get("url") or ""
+            if url and url not in seen_pii_urls:
+                seen_pii_urls.add(url)
+                all_pii.append({**ex, "step": step.get("step")})
+
+        for d in net.get("external_domains") or []:
+            all_ext_domains.add(d)
+
+        for c in cookies:
+            key = (c.get("name") or "", c.get("domain") or "")
+            if key not in seen_cookies:
+                seen_cookies.add(key)
+                all_cookies.append(c)
+
+        for k in storage.get("localStorage_keys") or []:
+            storage_keys_local.add(k)
+        for k in storage.get("sessionStorage_keys") or []:
+            storage_keys_session.add(k)
+
+        for link in legal_ext:
+            sig = (link.get("href") or "") + "|" + (link.get("text") or "")
+            if sig not in seen_legal:
+                seen_legal.add(sig)
+                legal_external_total.append({**link, "step": step.get("step")})
+
+        # Linha da tabela compacta
+        rows.append(f"""
+    <tr>
+      <td>{label}</td>
+      <td>{int(net.get("tracking_pixels_count") or 0)}</td>
+      <td>{int(net.get("pii_exfiltration_count") or 0)}</td>
+      <td>{len(cookies)}</td>
+      <td>{int(net.get("external_domains_count") or 0)}</td>
+      <td>{len(legal_ext)}</td>
+      <td>{int(net.get("all_requests_count") or 0)}</td>
+    </tr>""")
+
+    # Cards agregados
+    pii_fields_union: set[str] = set()
+    for ex in all_pii:
+        for f in ex.get("pii_fields") or []:
+            pii_fields_union.add(f)
+
+    cards = f"""
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
+  {_card_html("Pixels de tracking únicos", str(len(all_pixels)),
+              "#dc2626" if all_pixels else "#059669")}
+  {_card_html("Requests com PII", str(len(all_pii)),
+              "#dc2626" if all_pii else "#059669")}
+  {_card_html("Campos de PII detectados", str(len(pii_fields_union)),
+              "#dc2626" if pii_fields_union else "#059669")}
+  {_card_html("Cookies únicos", str(len(all_cookies)))}
+  {_card_html("Domínios externos", str(len(all_ext_domains)))}
+  {_card_html("Links legais descolados", str(len(legal_external_total)),
+              "#dc2626" if legal_external_total else "#059669")}
+  {_card_html("Total de requests", str(total_requests))}
+</div>
+""".strip()
+
+    # Listas detalhadas (apenas se houver conteúdo)
+    detail_blocks = []
+
+    if all_pixels:
+        rows_pixels = "".join(
+            f'<tr><td>{_esc(p.get("step"))}</td>'
+            f'<td><code>{_esc(p.get("host"))}</code></td>'
+            f'<td>{_link(p.get("url"))}</td>'
+            f'<td>{_esc(p.get("reason"))}</td>'
+            f'<td>{", ".join(f"<code>{_esc(f)}</code>" for f in (p.get("pii_fields") or [])) or "—"}</td>'
+            f'</tr>'
+            for p in all_pixels[:30]
+        )
+        detail_blocks.append(
+            f"<h3>Pixels de tracking detectados</h3>"
+            f"<table><thead><tr><th>Etapa</th><th>Host</th><th>URL</th>"
+            f"<th>Motivo</th><th>PII na URL</th></tr></thead>"
+            f"<tbody>{rows_pixels}</tbody></table>"
+        )
+
+    if all_pii:
+        rows_pii = "".join(
+            f'<tr><td>{_esc(p.get("step"))}</td>'
+            f'<td><code>{_esc(p.get("host"))}</code></td>'
+            f'<td>{_link(p.get("url"))}</td>'
+            f'<td>{", ".join(f"<code>{_esc(f)}</code>" for f in (p.get("pii_fields") or []))}</td>'
+            f'</tr>'
+            for p in all_pii[:30]
+        )
+        detail_blocks.append(
+            f"<h3>PII vazada para terceiros</h3>"
+            f"<table><thead><tr><th>Etapa</th><th>Host</th><th>URL</th>"
+            f"<th>Campos de PII</th></tr></thead>"
+            f"<tbody>{rows_pii}</tbody></table>"
+        )
+
+    if all_cookies:
+        suspicious_cookies = [
+            c for c in all_cookies
+            if not c.get("httpOnly") or not c.get("secure")
+        ]
+        rows_ck = "".join(
+            f'<tr><td><code>{_esc(c.get("name"))}</code></td>'
+            f'<td><code>{_esc(c.get("domain"))}</code></td>'
+            f'<td>{"✓" if c.get("secure") else "✗"}</td>'
+            f'<td>{"✓" if c.get("httpOnly") else "✗"}</td>'
+            f'<td>{_esc(c.get("sameSite"))}</td>'
+            f'</tr>'
+            for c in all_cookies[:40]
+        )
+        detail_blocks.append(
+            f"<h3>Cookies definidos durante a navegação</h3>"
+            f"<p style='font-size:0.85rem;color:#6b7280'>{len(suspicious_cookies)} "
+            f"cookies sem httpOnly ou secure (potencialmente acessíveis a scripts/terceiros).</p>"
+            f"<table><thead><tr><th>Nome</th><th>Domínio</th>"
+            f"<th>secure</th><th>httpOnly</th><th>SameSite</th></tr></thead>"
+            f"<tbody>{rows_ck}</tbody></table>"
+        )
+
+    if storage_keys_local or storage_keys_session:
+        local_str = ", ".join(f"<code>{_esc(k)}</code>" for k in sorted(storage_keys_local)[:20])
+        session_str = ", ".join(f"<code>{_esc(k)}</code>" for k in sorted(storage_keys_session)[:20])
+        detail_blocks.append(
+            f"<h3>Chaves de armazenamento local</h3>"
+            f"<p><strong>localStorage:</strong> {local_str or '—'}</p>"
+            f"<p><strong>sessionStorage:</strong> {session_str or '—'}</p>"
+        )
+
+    if all_ext_domains:
+        detail_blocks.append(
+            f"<h3>Domínios externos acionados</h3>"
+            f"<p>{', '.join(f'<code>{_esc(d)}</code>' for d in sorted(all_ext_domains)[:30])}</p>"
+        )
+
+    if legal_external_total:
+        rows_legal = "".join(
+            f'<tr><td>{_esc(link.get("step"))}</td>'
+            f'<td>{_esc(link.get("text"))}</td>'
+            f'<td><code>{_esc(link.get("host"))}</code></td>'
+            f'<td>{_link(link.get("href"))}</td>'
+            f'</tr>'
+            for link in legal_external_total[:30]
+        )
+        detail_blocks.append(
+            f"<h3>Links legais em domínio externo</h3>"
+            f"<p style='font-size:0.85rem;color:#6b7280'>Termos, privacidade, "
+            f"reembolso etc. apontando para domínio diferente do funil — sinal de "
+            f"separação entre vendedor aparente e responsável legal.</p>"
+            f"<table><thead><tr><th>Etapa</th><th>Texto do link</th>"
+            f"<th>Host</th><th>URL</th></tr></thead>"
+            f"<tbody>{rows_legal}</tbody></table>"
+        )
+
+    return f"""
+<h2>Coleta de dados e tracking</h2>
+{cards}
+<table>
+  <thead>
+    <tr>
+      <th>Etapa</th><th>Pixels</th><th>PII reqs</th>
+      <th>Cookies</th><th>Domínios ext.</th>
+      <th>Legais desc.</th><th>Total reqs</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(rows)}
+  </tbody>
+</table>
+{"".join(detail_blocks)}
+""".strip()
+
+
+def render_dark_patterns_html(funnel_data: dict) -> str:
+    """Bloco: gamificação (raspadinha, roleta) + indícios de origem PT-BR."""
+    steps = funnel_data.get("steps") or []
+    if not steps:
+        return ""
+
+    total_canvas = 0
+    all_gamified_classes: set[str] = set()
+    pre_win_steps: list[str] = []
+    all_ptbr_comments: list[dict] = []
+    ptbr_steps: list[str] = []
+
+    rows = []
+    for step in steps:
+        label = step.get("step", "?")
+        ds = step.get("dom_signals") or {}
+        gam = ds.get("gamification") or {}
+        ptbr = ds.get("ptbr_indicators") or {}
+
+        canvas_n = int(gam.get("canvas_count") or 0)
+        classes = gam.get("gamified_classes") or []
+        win = bool(gam.get("predetermined_win_text"))
+        comments = ptbr.get("comments") or []
+        token_count = int(ptbr.get("ptbr_token_count") or 0)
+
+        total_canvas += canvas_n
+        for c in classes:
+            all_gamified_classes.add(c)
+        if win:
+            pre_win_steps.append(label)
+        for c in comments:
+            all_ptbr_comments.append({"step": label, "comment": c})
+        if comments or token_count:
+            ptbr_steps.append(label)
+
+        rows.append(f"""
+    <tr>
+      <td>{_esc(label)}</td>
+      <td>{canvas_n}</td>
+      <td>{len(classes)}</td>
+      <td>{"Sim" if win else "Não"}</td>
+      <td>{len(comments)}</td>
+      <td>{token_count}</td>
+    </tr>""")
+
+    has_gamification = total_canvas > 0 or all_gamified_classes or pre_win_steps
+    has_ptbr = bool(all_ptbr_comments) or bool(ptbr_steps)
+
+    if not has_gamification and not has_ptbr:
+        return ""  # nada significativo — não renderiza a seção
+
+    cards = f"""
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
+  {_card_html("Elementos canvas (total)", str(total_canvas))}
+  {_card_html("Classes de gamificação", str(len(all_gamified_classes)),
+              "#dc2626" if all_gamified_classes else "#111827")}
+  {_card_html("Vitória predeterminada",
+              f"{len(pre_win_steps)} etapa(s)" if pre_win_steps else "Não",
+              "#dc2626" if pre_win_steps else "#059669")}
+  {_card_html("Comentários PT-BR no JS", str(len(all_ptbr_comments)),
+              "#f59e0b" if all_ptbr_comments else "#111827")}
+  {_card_html("Etapas com indício BR", str(len(set(ptbr_steps))),
+              "#f59e0b" if ptbr_steps else "#111827")}
+</div>
+""".strip()
+
+    detail_blocks = []
+
+    if all_gamified_classes:
+        detail_blocks.append(
+            f"<h3>Classes gamificadas detectadas</h3>"
+            f"<p>{', '.join(f'<code>{_esc(c)}</code>' for c in sorted(all_gamified_classes))}</p>"
+        )
+
+    if pre_win_steps:
+        detail_blocks.append(
+            f"<h3>Texto de vitória predeterminada</h3>"
+            f"<p>Detectado em: {', '.join(_esc(s) for s in pre_win_steps)}. "
+            f"Padrões como <code>CONGRATULATIONS</code>, <code>YOU WON</code>, "
+            f"<code>PARABÉNS</code> aparecem no DOM — ou seja, o 'prêmio' já estava "
+            f"escrito antes do usuário interagir.</p>"
+        )
+
+    if all_ptbr_comments:
+        items = "".join(
+            f'<li><strong>{_esc(c.get("step"))}:</strong> '
+            f'<code>// {_esc(c.get("comment"))}</code></li>'
+            for c in all_ptbr_comments[:15]
+        )
+        detail_blocks.append(
+            f"<h3>Comentários em português brasileiro no JS</h3>"
+            f"<p style='font-size:0.85rem;color:#6b7280'>Cada comentário citado abaixo "
+            f"é uma linha original do código inline da página.</p>"
+            f"<ul>{items}</ul>"
+        )
+
+    return f"""
+<h2>Dark patterns e origem técnica</h2>
+{cards}
+<table>
+  <thead>
+    <tr>
+      <th>Etapa</th><th>Canvas</th><th>Classes gam.</th>
+      <th>Vitória pré.</th><th>Coments PT</th><th>Tokens PT</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(rows)}
+  </tbody>
+</table>
+{"".join(detail_blocks)}
+""".strip()
+
+
 def render_factual_blocks(funnel_data: dict) -> dict:
     """Renderiza todos os blocos factuais e retorna como dict para o prompt."""
     return {
@@ -1540,6 +2201,8 @@ def render_factual_blocks(funnel_data: dict) -> dict:
         "prices_html": render_prices_html(funnel_data),
         "risk_flags_html": render_risk_flags_html(funnel_data),
         "cloaking_dom_html": render_cloaking_dom_html(funnel_data),
+        "network_html": render_network_html(funnel_data),
+        "dark_patterns_html": render_dark_patterns_html(funnel_data),
     }
 
 
@@ -1562,7 +2225,7 @@ def generate_report(funnel_data: dict) -> str:
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     user_message = (
-        "Os 5 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
+        "Os 7 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
         "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
         "cru ao final como fonte de verdade para a parte interpretativa (resumo, "
         "análises, insights, veredicto, recomendações).\n\n"
@@ -1581,6 +2244,12 @@ def generate_report(funnel_data: dict) -> str:
         "<<<CLOAKING_DOM>>>\n"
         f"{blocks['cloaking_dom_html']}\n"
         "<<</CLOAKING_DOM>>>\n\n"
+        "<<<NETWORK>>>\n"
+        f"{blocks['network_html']}\n"
+        "<<</NETWORK>>>\n\n"
+        "<<<DARK_PATTERNS>>>\n"
+        f"{blocks['dark_patterns_html']}\n"
+        "<<</DARK_PATTERNS>>>\n\n"
         "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
         f"```json\n{payload}\n```"
     )
