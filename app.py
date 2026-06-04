@@ -523,29 +523,52 @@ def with_simulated_params(url: str) -> str:
     return parsed._replace(query=new_query).geturl()
 
 
+def _random_order_id_global(length: int = 8) -> str:
+    """Gera um order_id_global pseudo-aleatório no formato BuyGoods (ex: A3JZ83O3)."""
+    import random
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    return "".join(random.choice(alphabet) for _ in range(length))
+
+
 def extract_buyer_params(input_url: str) -> dict:
-    """Coleta TODOS os parâmetros do checkout inicial para propagação às etapas.
+    """Coleta parâmetros para simular comprador real nas etapas pós-checkout.
 
-    Usado pelo cloaking_probe para gerar URL 'comprador real' o mais natural
-    possível. A premissa é: o checkout BuyGoods inicial JÁ tem os parâmetros
-    que o cloaker enxerga como 'comprador autêntico' (account_id, product_codename,
-    redirect, e qualquer outro extra que o seller use como chave de cloaking
-    como item, order_id_global, sub15).
+    Combina duas fontes:
 
-    Por propagar TODOS os parâmetros do checkout às etapas do funil, conseguimos
-    visualizar o que o comprador real veria — em vez de usar valores sintéticos
-    genéricos que cloakers mais sofisticados conseguem detectar.
+    1. **Parâmetros propagados do checkout** (`aff_id`, `account_id`,
+       `product_codename`, e qualquer outro que o seller use). Por defensividade
+       passamos todos — alguns cloakers podem validar combinações específicas.
+       Único descarte: `redirect` (Base64 do checkout — quebra a navegação porque
+       apontaria de volta pro Upsell01).
+
+    2. **Chaves de cloaking pós-compra** que o BuyGoods só injeta após confirmar
+       a compra: `item` (= product_codename), `order_id_global` (8 chars
+       uppercase aleatório por análise), `flag_frontend=1` (sinal literal usado
+       por scripts de cloaking estilo Copy Black/White para decidir o modo).
+
+    Estratégia validada empiricamente: testes contra GHY/improvingourhealth.com
+    mostraram que (1) sozinho NÃO fura cloaker (página retorna versão revisor,
+    sem player VTurb). Adicionar (2) faz o cloaker servir conteúdo do comprador
+    real (player VTurb presente, classes copyb/copyw, body curto pós-compra).
     """
-    if not input_url:
-        return {}
-    try:
-        parsed = urlparse(input_url)
-        params = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
-    except Exception:
-        return {}
-    # Não propagar `redirect` (Base64) — é específico do checkout de origem e quebra
-    # a navegação das outras etapas (apontaria de volta pro Upsell01 inicial).
+    params: dict = {}
+    if input_url:
+        try:
+            parsed = urlparse(input_url)
+            params = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
+        except Exception:
+            params = {}
+    # Não propagar `redirect` (Base64) — apontaria de volta pro Upsell01 inicial.
     params.pop("redirect", None)
+
+    # Chaves de cloaking pós-compra. Sobrescrevem qualquer valor antigo do
+    # checkout (especialmente importante: `item` precisa bater com o produto
+    # que está sendo ofertado naquela etapa).
+    if "product_codename" in params and "item" not in params:
+        params["item"] = params["product_codename"]
+    params.setdefault("order_id_global", _random_order_id_global())
+    params["flag_frontend"] = "1"
+
     return params
 
 
