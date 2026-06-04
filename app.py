@@ -441,10 +441,16 @@ classificar, sem recomendar. Apenas descrever o que foi coletado.
 O sistema já gerou DETERMINISTICAMENTE 5 blocos HTML factuais que você receberá no
 user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
   - VALIDATION — tabela com checks de coerência do funil
-  - MAP_COMPACT — árvore compacta de etapas com codenames e preços
-  - PRICES_COMPACT — tabela enxuta (Etapa, Codename, Anunciado, Cobrado, Status)
+  - MAP_COMPACT — árvore compacta de etapas com produto (Nome + N potes) e preço.
+    Quando uma etapa tem múltiplas ofertas selecionáveis na mesma página
+    (2-4 kits, ex: "6 potes / 12 potes / 24 potes"), as variantes adicionais
+    aparecem em destaque roxo embaixo.
+  - PRICES_COMPACT — tabela enxuta (Etapa, Produto, Anunciado, Cobrado, Status).
+    Produto vem no formato "Nome (N potes)", ex: "GHY (12 potes)". Variantes
+    extras viram sub-linhas cinza.
   - CLOAKING_SIMPLE — status de cloaking (sim/não) + URLs comprador real
-  - CODENAMES_BUMPS — lista flat de codenames e order bumps pré-marcados
+  - CODENAMES_BUMPS — lista de produtos detectados (Nome + N potes + codename
+    completo em cinza) e order bumps pré-marcados
 
 Você NÃO precisa reescrever esses blocos — cole exatamente como vieram. Sua tarefa
 é INTERCALAR um parágrafo curto (2-3 linhas) descritivo entre eles, mais um resumo
@@ -477,7 +483,9 @@ de abertura.
 
   <p>[2-3 linhas descrevendo a estrutura: "O funil tem N etapas principais
   com M sub-etapas (downsells em popup). Ticket inicial: $X. Potencial máximo
-  se aceitar todos os upsells: $Y."]</p>
+  se aceitar todos os upsells: $Y." Se alguma etapa tem variantes (múltiplas
+  ofertas selecionáveis na mesma página), CITAR explicitamente: "A etapa Z
+  oferece K kits selecionáveis (6, 12 e 24 potes)" — sem julgar.]</p>
 </section>
 
 <section>
@@ -633,6 +641,56 @@ def extract_product_family(codename: str | None) -> str | None:
     # Fallback: pega só letras iniciais
     match = re.match(r"^([A-Za-z]+)", stripped)
     return match.group(1).upper() if match else None
+
+
+def parse_product_codename(codename: str | None) -> dict | None:
+    """Extrai (family, n_potes, has_order_bump_variant) do product_codename.
+
+    Padrão BuyGoods: <STAGE>_<FAMILY><N>UNITS_AFF[_OB]
+      PP_GHY6UNITS_AFF        -> {family: "GHY", n_potes: 6, ob: False}
+      UP1_GHY12UNITS_AFF_OB   -> {family: "GHY", n_potes: 12, ob: True}
+      DW12_GHY6UNITS_AFF      -> {family: "GHY", n_potes: 6, ob: False}
+      DW3_KITRGHY5UNITS_AFF   -> {family: "KITRGHY", n_potes: 5, ob: False}
+
+    Retorna None se não conseguir parsear (codename vazio ou padrão fora do esperado).
+    """
+    if not codename:
+        return None
+    # Remove prefixo de etapa
+    stripped = re.sub(r"^(?:PP|UP\d+|DW\d+)_", "", codename)
+    # `_OB` (order bump variant) pode vir depois OU antes de `_AFF` — remove
+    # qualquer ocorrência em qualquer ordem nos sufixos.
+    has_ob = "_OB" in stripped
+    stripped = re.sub(r"_OB", "", stripped)
+    stripped = re.sub(r"_AFF$", "", stripped)
+    # Tenta match: FAMILY + N + UNITS (com S opcional no final pra UNIT/UNITS)
+    match = re.match(r"^([A-Za-z]+?)(\d+)UNITS?$", stripped)
+    if not match:
+        return None
+    family = match.group(1).upper()
+    try:
+        n_potes = int(match.group(2))
+    except ValueError:
+        return None
+    return {"family": family, "n_potes": n_potes, "ob": has_ob}
+
+
+def format_product_display(codename: str | None) -> str:
+    """Formata 'Nome (N potes)' a partir do codename, com fallback ao próprio codename.
+
+    Usado nas tabelas compactas. Exemplos:
+      PP_GHY6UNITS_AFF        -> "GHY (6 potes)"
+      UP1_GHY12UNITS_AFF_OB   -> "GHY (12 potes, +bump)"
+      DW3_KITRGHY5UNITS_AFF   -> "KITRGHY (5 potes)"
+      <codename estranho>     -> codename original (fallback)
+    """
+    parsed = parse_product_codename(codename)
+    if not parsed:
+        return codename or "—"
+    suffix = ", +bump" if parsed["ob"] else ""
+    n = parsed["n_potes"]
+    label_pote = "pote" if n == 1 else "potes"
+    return f"{parsed['family']} ({n} {label_pote}{suffix})"
 
 
 def compute_funnel_coherence(steps: list[dict]) -> dict:
@@ -1710,6 +1768,38 @@ def _extract_buttons_links(buttons: list, page_url: str) -> tuple[str | None, st
     return accept_url, decline_url
 
 
+def _extract_all_offers(buttons: list, page_url: str) -> list[dict]:
+    """Detecta TODAS as ofertas distintas (variantes) num escopo.
+
+    Procura links únicos para `buygoods.com/secure/upsell?product_codename=<X>`.
+    Cada codename distinto vira uma variante. Útil quando o seller coloca 2-4
+    kits selecionáveis na mesma página (ex: "6 potes / 12 potes / 24 potes").
+
+    Retorna lista de dicts: [{accept_url, codename, button_text}].
+    Lista vazia se nenhuma oferta BuyGoods foi encontrada.
+    """
+    offers: list[dict] = []
+    seen_codenames: set[str] = set()
+    for b in buttons or []:
+        href = b.get("href") or ""
+        if "buygoods.com/secure/upsell" not in href.lower():
+            continue
+        try:
+            parsed = parse_buygoods_url(urljoin(page_url, href))
+        except Exception:
+            continue
+        codename = parsed.get("product_codename")
+        if not codename or codename in seen_codenames:
+            continue
+        seen_codenames.add(codename)
+        offers.append({
+            "accept_url": urljoin(page_url, href),
+            "codename": codename,
+            "button_text": (b.get("text") or "").strip()[:80],
+        })
+    return offers
+
+
 def _extract_order_bumps(page, container_key: str) -> list[dict]:
     """Coleta order bumps (checkbox + label/preço) escopados a um container.
 
@@ -1855,9 +1945,13 @@ def extract_post_vsl_upsell_offer(page) -> dict | None:
 
     # 4. Botões accept/decline (decline aqui é o "No thanks" da própria página
     #    do upsell, que abre o popup do downsell na mesma URL)
-    accept_url, decline_url = _extract_buttons_links(
-        content.get("buttons") or [], page_url
-    )
+    buttons = content.get("buttons") or []
+    accept_url, decline_url = _extract_buttons_links(buttons, page_url)
+
+    # 4b. VARIANTES: alguns sellers colocam 2-4 ofertas selecionáveis na mesma
+    #     página (ex: "6 potes / 12 potes / 24 potes"), cada uma com seu próprio
+    #     accept_url para BuyGoods. Coletar TODAS — vira lista `variants`.
+    variants = _extract_all_offers(buttons, page_url)
 
     # 5. Order bumps no escopo do container do upsell principal.
     #    Aceites de termos (is_acceptance=True) NÃO são somados ao preço —
@@ -1891,6 +1985,7 @@ def extract_post_vsl_upsell_offer(page) -> dict | None:
         "accept_url": accept_url,
         "decline_url": decline_url,
         "codename": codename,
+        "variants": variants,
         "text_excerpt": content.get("text_excerpt") or "",
         "order_bumps": order_bumps,
         "order_bump_total_pre_selected_usd": (
@@ -1988,9 +2083,11 @@ def detect_intra_page_downsells(page) -> list[dict]:
 
         prices_raw = content.get("prices_raw") or []
         text_excerpt_sub = content.get("text_excerpt") or ""
-        accept_url, decline_url = _extract_buttons_links(
-            content.get("buttons") or [], page_url
-        )
+        buttons_sub = content.get("buttons") or []
+        accept_url, decline_url = _extract_buttons_links(buttons_sub, page_url)
+        # Variantes: múltiplos accept_urls BuyGoods distintos no mesmo popup
+        # (raro mas possível — alguns downsells oferecem 2 kits selecionáveis).
+        variants = _extract_all_offers(buttons_sub, page_url)
 
         # Heurística de preço do downsell:
         # - Se o popup tem accept_url BuyGoods (oferta real, ex: DW1 12 bottles)
@@ -2074,6 +2171,7 @@ def detect_intra_page_downsells(page) -> list[dict]:
             "accept_url": accept_url,
             "decline_url": decline_url,
             "codename": codename,
+            "variants": variants,
             "text_excerpt": content.get("text_excerpt") or "",
             "order_bumps": order_bumps,
             "order_bump_total_pre_selected_usd": (
@@ -2410,6 +2508,7 @@ def scrape_step(browser_context, url: str, step_label: str,
         post_vsl_codename = None
         post_vsl_accept_url = None
         post_vsl_text_excerpt = None
+        step_variants: list[dict] = []
 
         valid_post_vsl = isinstance(post_vsl_offer, dict) and not post_vsl_offer.get("error")
         if valid_post_vsl and post_vsl_offer.get("advertised_price_usd") is not None:
@@ -2427,6 +2526,7 @@ def scrape_step(browser_context, url: str, step_label: str,
             post_vsl_codename = post_vsl_offer.get("codename")
             post_vsl_accept_url = post_vsl_offer.get("accept_url")
             post_vsl_text_excerpt = post_vsl_offer.get("text_excerpt")
+            step_variants = post_vsl_offer.get("variants") or []
 
         # Codename efetivo: prioriza post_vsl_offer (esse é o codename do upgrade
         # real), depois accept_url da etapa, depois URL navegada.
@@ -2450,6 +2550,7 @@ def scrape_step(browser_context, url: str, step_label: str,
             "decline_url": links["decline"],
             "order_bumps": order_bumps_step,
             "order_bump_total_pre_selected_usd": order_bumps_total,
+            "variants": step_variants,
             "post_vsl_offer": post_vsl_offer,
             "post_vsl_text_excerpt": post_vsl_text_excerpt,
             "risk_flags": risk,
@@ -3808,14 +3909,45 @@ vinda do container <code>esconder</code> revelado após a VSL).
 # ---------------------------------------------------------------------------
 
 
+def _render_variants_inline(variants: list, current_codename: str | None) -> str:
+    """Renderiza variantes adicionais (quando há >1 oferta na mesma etapa).
+
+    Retorna HTML como '<div>...Variantes: X (Y potes), Z (W potes)</div>'
+    ou string vazia se há só uma variante (ou nenhuma além da principal).
+    """
+    if not variants or len(variants) <= 1:
+        return ""
+    # Mostra variantes que NÃO são a principal (current_codename)
+    others = [v for v in variants if v.get("codename") != current_codename]
+    if not others:
+        return ""
+    items = []
+    for v in others:
+        cn = v.get("codename")
+        label = format_product_display(cn)
+        items.append(f'<code>{_esc(label)}</code>')
+    return (
+        f'<div style="font-size:0.85em;color:#6b21a8;margin-top:0.2rem">'
+        f'<strong>{len(variants)} ofertas selecionáveis nesta etapa:</strong> '
+        f'{", ".join(items)} (além da padrão acima)'
+        f'</div>'
+    )
+
+
 def render_funnel_map_compact_html(funnel_data: dict) -> str:
-    """Mapa do funil compacto: 1 linha por etapa com codename, preço, URL única."""
+    """Mapa do funil compacto: 1 linha por etapa com produto+qtd, preço, URL única.
+
+    Mostra variantes adicionais quando o seller coloca >1 kit na mesma página.
+    """
     items = []
     for step in funnel_data.get("steps") or []:
         label = _esc(step.get("step"))
         title = _esc(step.get("title"))
         codename = step.get("product_codename")
-        codename_html = f' <code>{_esc(codename)}</code>' if codename else ""
+        product_display = format_product_display(codename)
+        product_html = (
+            f' · <strong>{_esc(product_display)}</strong>' if codename else ""
+        )
         urls = _step_effective_urls(step)
         advertised = step.get("advertised_price_usd")
         price_html = (
@@ -3823,8 +3955,10 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
             if advertised is not None else ""
         )
 
-        # Linha de URL (única, prefere comprador real quando há cloaking)
         url_line = f'<span style="color:#6b7280">URL:</span> {_link(urls["primary"])}'
+
+        # Variantes (múltiplas ofertas na mesma página)
+        variants_html = _render_variants_inline(step.get("variants") or [], codename)
 
         # Sub-etapas: linha resumida por popup
         sub_lis = []
@@ -3833,17 +3967,22 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
                 continue
             sub_label = _esc(sub.get("step"))
             sub_codename = sub.get("codename")
+            sub_product = format_product_display(sub_codename)
+            sub_product_html = f' · <strong>{_esc(sub_product)}</strong>' if sub_codename else ""
             sub_advertised = sub.get("advertised_price_usd")
-            sub_cn_html = f' <code>{_esc(sub_codename)}</code>' if sub_codename else ""
             sub_price = (
                 f' · <strong>{_fmt_usd(sub_advertised)}</strong>'
                 if sub_advertised is not None else ""
             )
             depth = sub.get("depth") or 1
             prefix = "↳↳" if depth >= 2 else "↳"
+            sub_variants_html = _render_variants_inline(
+                sub.get("variants") or [], sub_codename
+            )
             sub_lis.append(
                 f'<li style="margin-left:{1.2 if depth >= 2 else 0}rem;color:#6b21a8">'
-                f'{prefix} {sub_label}{sub_cn_html}{sub_price}'
+                f'{prefix} {sub_label}{sub_product_html}{sub_price}'
+                f'{sub_variants_html}'
                 f'</li>'
             )
         sub_html = (
@@ -3854,8 +3993,9 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
 
         items.append(f"""
   <li style="margin-bottom:0.8rem">
-    <strong>{label} — {title}</strong>{codename_html}{price_html}<br>
+    <strong>{label} — {title}</strong>{product_html}{price_html}<br>
     {url_line}
+    {variants_html}
     {sub_html}
   </li>""")
 
@@ -3870,12 +4010,19 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
 
 
 def render_prices_compact_html(funnel_data: dict) -> str:
-    """Tabela de preços enxuta: 5 colunas (Etapa, Codename, Anunciado, Cobrado, Status)."""
+    """Tabela de preços enxuta: 5 colunas (Etapa, Produto, Anunciado, Cobrado, Status).
+
+    Quando uma etapa tem múltiplas variantes (vários kits selecionáveis na
+    mesma página), cada variante adicional vira sub-linha cinza.
+    """
     rows = []
     for step in funnel_data.get("steps") or []:
         label = _esc(step.get("step"))
         codename = step.get("product_codename")
-        codename_html = f'<code>{_esc(codename)}</code>' if codename else "—"
+        product_display = format_product_display(codename)
+        product_html = (
+            f'<strong>{_esc(product_display)}</strong>' if codename else "—"
+        )
         advertised = step.get("advertised_price_usd")
         fb = step.get("fallback_check") or {}
         real = fb.get("real_price_usd")
@@ -3895,19 +4042,40 @@ def render_prices_compact_html(funnel_data: dict) -> str:
         rows.append(f"""
     <tr>
       <td>{label}</td>
-      <td>{codename_html}</td>
+      <td>{product_html}</td>
       <td>{_fmt_usd(advertised)}</td>
       <td>{_fmt_usd(real)}</td>
       <td>{status}</td>
     </tr>""")
 
-        # Sub-etapas (downsells em popup): linha indentada
+        # Variantes adicionais (outros kits selecionáveis na MESMA página do
+        # upsell — sem preço próprio na coleta atual, só listadas para
+        # mapeamento).
+        variants = step.get("variants") or []
+        for v in variants:
+            v_cn = v.get("codename")
+            if v_cn == codename:
+                continue  # já mostrado como linha principal
+            v_product = format_product_display(v_cn)
+            rows.append(f"""
+    <tr style="background:#f9fafb">
+      <td style="padding-left:1.5rem;color:#6b7280">↳ <em>variante</em></td>
+      <td>{_esc(v_product)}</td>
+      <td><span style="color:#9ca3af">—</span></td>
+      <td><span style="color:#9ca3af">— (mesma página)</span></td>
+      <td><span style="color:#6b7280">Outra oferta selecionável</span></td>
+    </tr>""")
+
+        # Sub-etapas (downsells em popup): linha indentada roxa
         for sub in step.get("sub_steps") or []:
             if sub.get("error"):
                 continue
             sub_label = _esc(sub.get("step"))
             sub_codename = sub.get("codename")
-            sub_cn_html = f'<code>{_esc(sub_codename)}</code>' if sub_codename else "—"
+            sub_product = format_product_display(sub_codename)
+            sub_product_html = (
+                f'<strong>{_esc(sub_product)}</strong>' if sub_codename else "—"
+            )
             sub_advertised = sub.get("advertised_price_usd")
             sub_effective = sub.get("effective_advertised_usd")
             price_display = _fmt_usd(sub_advertised)
@@ -3919,10 +4087,27 @@ def render_prices_compact_html(funnel_data: dict) -> str:
             rows.append(f"""
     <tr style="background:#faf5ff">
       <td style="padding-left:{indent}">{prefix} <em>{sub_label}</em></td>
-      <td>{sub_cn_html}</td>
+      <td>{sub_product_html}</td>
       <td>{price_display}</td>
       <td><span style="color:#9ca3af">— (popup)</span></td>
       <td><span style="color:#a855f7">Downsell</span></td>
+    </tr>""")
+
+            # Variantes do sub-step (raro, mas suportado)
+            sub_variants = sub.get("variants") or []
+            for sv in sub_variants:
+                sv_cn = sv.get("codename")
+                if sv_cn == sub_codename:
+                    continue
+                sv_product = format_product_display(sv_cn)
+                sv_indent = "4.5rem" if depth >= 2 else "3rem"
+                rows.append(f"""
+    <tr style="background:#f9fafb">
+      <td style="padding-left:{sv_indent};color:#6b7280">↳ <em>variante</em></td>
+      <td>{_esc(sv_product)}</td>
+      <td><span style="color:#9ca3af">—</span></td>
+      <td><span style="color:#9ca3af">— (popup)</span></td>
+      <td><span style="color:#6b7280">Outra oferta no popup</span></td>
     </tr>""")
 
     if not rows:
@@ -3932,7 +4117,7 @@ def render_prices_compact_html(funnel_data: dict) -> str:
 <h2>Preços (compacto)</h2>
 <table>
   <thead>
-    <tr><th>Etapa</th><th>Codename</th><th>Anunciado</th><th>Cobrado</th><th>Status</th></tr>
+    <tr><th>Etapa</th><th>Produto</th><th>Anunciado</th><th>Cobrado</th><th>Status</th></tr>
   </thead>
   <tbody>{"".join(rows)}
   </tbody>
@@ -3984,53 +4169,77 @@ Revisores e compradores veem o mesmo conteúdo nas URLs deste funil.
 
 
 def render_codenames_bumps_html(funnel_data: dict) -> str:
-    """Lista flat de codenames + lista de order bumps pré-marcados."""
+    """Lista flat de produtos detectados + lista de order bumps pré-marcados.
+
+    Cada produto aparece como 'Nome (N potes)' seguido do codename completo
+    em cinza pequeno. Variantes (múltiplas ofertas na mesma página) também
+    são incluídas mesmo sem preço próprio coletado.
+    """
     steps = funnel_data.get("steps") or []
 
-    # Codenames: ordem de aparição. Cada item tem (codename, contexto, preço).
-    codenames_seen: list[dict] = []
+    # Produtos: ordem de aparição. Cada item tem (codename, contexto, preço).
+    products_seen: list[dict] = []
     keys_seen: set[str] = set()
+
+    def add_codename(cn: str | None, context: str, price=None):
+        if cn and cn not in keys_seen:
+            keys_seen.add(cn)
+            products_seen.append({
+                "codename": cn,
+                "context": context,
+                "price": price,
+            })
 
     for step in steps:
         step_label = step.get("step", "?")
         # Codename principal da etapa
-        cn = step.get("product_codename")
-        if cn and cn not in keys_seen:
-            keys_seen.add(cn)
-            codenames_seen.append({
-                "codename": cn,
-                "context": f"{step_label} (etapa)",
-                "price": step.get("advertised_price_usd"),
-            })
-        # Sub-etapas
+        add_codename(
+            step.get("product_codename"),
+            f"{step_label} (oferta principal)",
+            step.get("advertised_price_usd"),
+        )
+        # Variantes (outras ofertas selecionáveis na mesma página)
+        for v in step.get("variants") or []:
+            add_codename(
+                v.get("codename"),
+                f"{step_label} (variante na mesma página)",
+                None,
+            )
+        # Sub-etapas (downsells em popup)
         for sub in step.get("sub_steps") or []:
             if sub.get("error"):
                 continue
-            sub_cn = sub.get("codename")
-            if sub_cn and sub_cn not in keys_seen:
-                keys_seen.add(sub_cn)
-                codenames_seen.append({
-                    "codename": sub_cn,
-                    "context": f"{step_label} → {sub.get('step', '?')}",
-                    "price": sub.get("advertised_price_usd"),
-                })
+            add_codename(
+                sub.get("codename"),
+                f"{step_label} → {sub.get('step', '?')}",
+                sub.get("advertised_price_usd"),
+            )
+            for v in sub.get("variants") or []:
+                add_codename(
+                    v.get("codename"),
+                    f"{step_label} → {sub.get('step', '?')} (variante)",
+                    None,
+                )
 
-    if codenames_seen:
-        codenames_lis = "".join(
-            f'<li><code>{_esc(c["codename"])}</code> '
-            f'<span style="color:#6b7280">({_esc(c["context"])})</span>'
-            f'{" — " + _fmt_usd(c["price"]) if c["price"] is not None else ""}'
+    if products_seen:
+        products_lis = "".join(
+            f'<li>'
+            f'<strong>{_esc(format_product_display(p["codename"]))}</strong> '
+            f'<span style="color:#9ca3af;font-size:0.85em">'
+            f'<code>{_esc(p["codename"])}</code></span><br>'
+            f'<span style="color:#6b7280;font-size:0.9em">{_esc(p["context"])}</span>'
+            f'{" — " + _fmt_usd(p["price"]) if p["price"] is not None else ""}'
             f'</li>'
-            for c in codenames_seen
+            for p in products_seen
         )
         codenames_html = (
-            f"<h3>Codenames detectados ({len(codenames_seen)})</h3>"
-            f"<ul>{codenames_lis}</ul>"
+            f"<h3>Produtos detectados ({len(products_seen)})</h3>"
+            f"<ul>{products_lis}</ul>"
         )
     else:
         codenames_html = (
-            "<h3>Codenames detectados</h3>"
-            "<p>Nenhum codename de produto detectado.</p>"
+            "<h3>Produtos detectados</h3>"
+            "<p>Nenhum produto detectado.</p>"
         )
 
     # Order bumps: só os checked=True E não-acceptance, de qualquer etapa
