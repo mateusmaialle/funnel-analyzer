@@ -97,17 +97,21 @@ de inteligência de mercado. O leitor é avançado e quer profundidade — não 
 
 # COMO O RELATÓRIO É MONTADO
 
-O sistema já gerou DETERMINISTICAMENTE 7 blocos HTML factuais que você receberá no
+O sistema já gerou DETERMINISTICAMENTE 8 blocos HTML factuais que você receberá no
 user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
-  - VALIDATION — tabela com 4 checks de coerência do funil
+  - VALIDATION — tabela com checks de coerência do funil
   - FUNNEL_MAP — árvore de etapas com links Página/Aceitar/Recusar
+    (sub-etapas de popup aparecem indentadas dentro da etapa pai)
   - PRICES — tabela preço anunciado vs cobrado por etapa + lista de discrepâncias
+    (sub-etapas de popup aparecem como linhas indentadas roxas)
   - RISK_FLAGS — flags textuais agrupadas por categoria
   - CLOAKING_DOM — cards + tabela + listas de cloaking e sinais DOM
   - NETWORK — cards + tabela + listas de pixels, PII vazada, cookies, links legais descolados
   - DARK_PATTERNS — cards + tabela de gamificação e indícios de origem PT-BR
-    (pode vir VAZIO se nenhum sinal foi detectado — neste caso, omita a section
-    correspondente do relatório em vez de colar marcador vazio)
+    (pode vir VAZIO se nenhum sinal foi detectado — omita a section nesse caso)
+  - POPUPS — downsells em popup detectados (sub-etapas reveladas por clique
+    em botões .popupopen*). Pode vir VAZIO se nenhum popup foi detectado —
+    nesse caso, omita a section.
 
 Você NÃO precisa reescrever esses blocos — eles já vêm prontos. Sua tarefa é INTERCALAR
 análise narrativa profunda entre eles e abrir/fechar com seções autorais.
@@ -295,6 +299,37 @@ análise narrativa profunda entre eles e abrir/fechar com seções autorais.
 </section>
 
 <section>
+  [COLE AQUI O BLOCO POPUPS exatamente como recebido — SE VAZIO, OMITA esta
+  section inteira em vez de colar marcador vazio]
+
+  <h3>Análise dos popups de downsell</h3>
+  [3-5 parágrafos:
+
+   1. ESTRUTURA DO FUNIL COMPLETO: cada etapa principal (UP1, UP2, etc.) tem
+      ofertas "escondidas" reveladas por popup. Cite quantos popups foram
+      detectados por etapa pai e qual o produto/preço de cada um. Exemplo:
+      "A Etapa 1 esconde 2 popups: um com gamificação ('SPECIAL GIFT INSIDE')
+      e outro com oferta de 6 frascos por $114 (codename DW12)". O ticket
+      REAL do funil é muito maior que a tabela de preços principal sugere,
+      porque o seller monetiza também via esses caminhos secundários.
+
+   2. PADRÃO DE OFERTA: comente as características das ofertas em popup
+      (preços com desconto mais agressivo, urgência "LAST CHANCE!", linguagem
+      forte). Cite text excerpts. Se há flags textuais ('urgencia_falsa' etc.)
+      nos popups, explique impacto.
+
+   3. SIGNIFICADO COMERCIAL: popups de downsell são técnica clássica de
+      "exit-intent recovery" — buyers que iam embora ganham nova oferta para
+      converter. No funil afiliado, isso multiplica a LTV. Cada popup é
+      mini-funil próprio com seu próprio accept/decline.
+
+   4. RECOMENDAÇÃO PARA O TIME: se o funil estiver sendo monitorado para
+      compliance ou para replicação, os popups são pontos críticos — vendedor
+      pode estar comunicando preços/condições diferentes ali em comparação ao
+      que o anúncio aprovou.]
+</section>
+
+<section>
   <h2>Insights cruzados</h2>
   [3-5 parágrafos AUTORAIS — esta é a sua análise estratégica, não derivada mecanicamente
   dos dados. Conecte sinais entre seções:
@@ -344,11 +379,11 @@ Cobrado < anunciado NUNCA conta como golpe (sentido inverso ao golpe).
 # REGRAS DE FORMATAÇÃO
 
 - HTML puro (sem markdown, sem <html>/<head>/<body>).
-- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM/NETWORK/DARK_PATTERNS
+- Cole os blocos VALIDATION/FUNNEL_MAP/PRICES/RISK_FLAGS/CLOAKING_DOM/NETWORK/DARK_PATTERNS/POPUPS
   EXATAMENTE como recebidos — não reescreva tabelas nem reordene colunas.
-- Se DARK_PATTERNS vier vazio (string vazia entre os markers), OMITA a section
-  correspondente do relatório por completo — não cole marcadores vazios nem
-  escreva "nada detectado" como section solta.
+- Se DARK_PATTERNS ou POPUPS vier vazio (string vazia entre os markers), OMITA
+  a section correspondente do relatório por completo — não cole marcadores
+  vazios nem escreva "nada detectado" como section solta.
 - Use <section>, <h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>, <code> nas suas seções.
 - Português brasileiro, registro técnico mas legível.
 - Pode usar adjetivos quando justificados por dados — não seja artificialmente seco.
@@ -518,6 +553,30 @@ def with_simulated_params(url: str) -> str:
     existing = parse_qs(parsed.query)
     for key, value in SIMULATED_ORDER_PARAMS.items():
         existing.setdefault(key, [value])
+    flat = {k: v[0] for k, v in existing.items()}
+    new_query = urlencode(flat)
+    return parsed._replace(query=new_query).geturl()
+
+
+def with_buyer_params(url: str, buyer_params: dict | None) -> str:
+    """Constrói a URL navegada na coleta principal como COMPRADOR REAL.
+
+    Combina os params já existentes na URL (e do simulado) com as chaves de
+    cloaking extraídas do checkout (`item`, `order_id_global`, `flag_frontend`
+    + propagados do checkout). Resultado: a página carrega na versão do
+    comprador real, e popups de downsell (que ficam escondidos na versão
+    revisor) ficam acessíveis para detect_decline_popups.
+    """
+    parsed = urlparse(url)
+    existing = parse_qs(parsed.query)
+    # `with_simulated_params` defaults (order_id, aff_id) — mantém compat.
+    for key, value in SIMULATED_ORDER_PARAMS.items():
+        existing.setdefault(key, [value])
+    # Buyer params do checkout — SOBRESCREVE (item precisa bater com produto
+    # ofertado naquela etapa, e o cloaker checa esses valores).
+    if buyer_params:
+        for key, value in buyer_params.items():
+            existing[key] = [str(value)]
     flat = {k: v[0] for k, v in existing.items()}
     new_query = urlencode(flat)
     return parsed._replace(query=new_query).geturl()
@@ -1191,6 +1250,325 @@ def collect_buygoods_links(page) -> dict[str, str | None]:
     return {"accept": accept_url, "decline": decline_url}
 
 
+# ---------------------------------------------------------------------------
+# Onda 5: detecção ativa de downsell em popup (sem nova URL)
+# ---------------------------------------------------------------------------
+#
+# Padrão BR observado (funis JYT, GHY, etc.): além do botão "Recusar" que
+# navega para a próxima URL, há um OUTRO botão "Recusar" com classe
+# `popupopen*` (sem href) que abre um modal/popup escondido (`esconderpopup*`,
+# `popup-overlay`, `popup-card`, etc.) revelando uma oferta de downsell
+# diferente. O popup tem preço próprio, botões próprios de aceitar/recusar,
+# e pode ser uma etapa-chave do funil que o sistema perderia se só seguisse
+# `decline_url`.
+#
+# Estratégia validada empiricamente:
+# 1. Buscar todos os elementos com classes começando em `popupopen` (sem href).
+# 2. Clicar com `force=True` (alguns ficam fora do viewport) + JS click fallback.
+# 3. Comparar elementos `esconder*`/`popup*` antes vs depois do clique para
+#    isolar quais foram revelados.
+# 4. Para cada popup revelado, escopa coleta de preços/links/risk flags ao
+#    elemento revelado.
+# 5. Sub-etapa criada com mesmo schema da etapa pai + `origin: "popup_modal"`.
+
+
+POPUP_TRIGGER_SELECTOR = "[class*=popupopen],[class*=popup-open]"
+
+# JS executado para coletar o "estado" dos elementos popup-suspeitos: snapshot
+# usado para diff antes/depois do clique e identificar quais elementos foram
+# revelados pela ação.
+POPUP_STATE_SNAPSHOT_JS = r"""
+() => {
+    const HINTS = ['esconder', 'popup', 'modal', 'overlay', 'dialog',
+                    'lightbox', 'downsell', 'down-sell'];
+    const snap = [];
+    document.querySelectorAll('*').forEach((el, idx) => {
+        if (el.nodeType !== 1) return;
+        const id = (el.id || '').toLowerCase();
+        const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+        if (!HINTS.some(h => id.includes(h) || cls.includes(h))) return;
+        const cs = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const visible = cs.display !== 'none' && cs.visibility !== 'hidden';
+        if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `fn-${idx}`;
+        snap.push({
+            key: el.dataset.fnAnalyzerKey,
+            tag: el.tagName.toLowerCase(),
+            id: el.id || '',
+            className: typeof el.className === 'string' ? el.className.slice(0, 200) : '',
+            display: cs.display,
+            visibility: cs.visibility,
+            visible: visible,
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+        });
+    });
+    return snap;
+}
+"""
+
+
+# JS para extrair conteúdo no escopo de UM elemento (por dataset key).
+# A key vem como argumento via page.evaluate(JS, key) — sem template string.
+# Retorna preços, links accept/decline, e text excerpt — equivalente ao que
+# o sistema coleta para uma etapa normal, mas escopado ao popup.
+POPUP_SCOPED_EXTRACT_JS = r"""
+    (key) => {
+        const root = document.querySelector(`[data-fn-analyzer-key="${key}"]`);
+        if (!root) return null;
+        const innerText = root.innerText || '';
+        const priceRe = /\$\s*(\d+(?:[.,]\d{2})?)/g;
+
+        // CTA hints / anchor hints (alinhado com EXTRACT_PRICES_JS principal)
+        const CTA_HINTS = ['today', 'now', 'your price', 'you pay', 'total',
+                            'checkout', 'order', 'buy now', 'claim',
+                            'yes,', 'add to my order', 'preço hoje',
+                            'get my', 'just $', 'just now'];
+        const ANCHOR_HINTS = ['was', 'were', 'regularly', 'regular price',
+                               'normally', 'originally', 'retail', 'list price',
+                               'preço original', 'valor original', 'antes', 'de:'];
+
+        // Walk text nodes — para cada preço encontrado, determina se está em
+        // contexto CTA, âncora ou neutro. Mesma lógica do extrator principal.
+        const isStruck = (el) => {
+            for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                const tag = cur.tagName.toLowerCase();
+                if (tag === 's' || tag === 'del' || tag === 'strike') return true;
+                try {
+                    const cs = window.getComputedStyle(cur);
+                    const td = (cs.textDecorationLine || cs.textDecoration || '');
+                    if (td.includes('line-through')) return true;
+                } catch (e) {}
+            }
+            return false;
+        };
+
+        const all = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+            const text = node.nodeValue || '';
+            if (!text.includes('$')) continue;
+            priceRe.lastIndex = 0;
+            let mm;
+            while ((mm = priceRe.exec(text)) !== null) {
+                const v = parseFloat(mm[1].replace(',', '.'));
+                if (!isFinite(v) || v < 0.01 || v > 10000) continue;
+                const parent = node.parentElement;
+                if (!parent) continue;
+                const struck = isStruck(parent);
+                // Contexto: 80 chars ao redor + texto dos pais até 2 níveis
+                const start = Math.max(0, mm.index - 80);
+                const end = Math.min(text.length, mm.index + mm[0].length + 80);
+                const ctx = text.slice(start, end).toLowerCase();
+                let neighborText = '';
+                let cur = parent;
+                for (let i = 0; i < 2 && cur; i++) {
+                    neighborText += ' ' + (cur.innerText || '').slice(0, 400).toLowerCase();
+                    cur = cur.parentElement;
+                }
+                const combined = ctx + ' ' + neighborText;
+                const hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
+                const hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
+                all.push({
+                    value: v, struck: struck,
+                    anchor_hint: hasAnchorHint,
+                    cta_hint: hasCtaHint,
+                });
+            }
+        }
+
+        // Botões accept/decline no escopo
+        const buttons = [];
+        root.querySelectorAll('a[href], button').forEach(el => {
+            buttons.push({
+                tag: el.tagName.toLowerCase(),
+                href: el.getAttribute('href') || '',
+                text: (el.innerText || '').trim().slice(0, 120),
+                className: typeof el.className === 'string' ? el.className.slice(0,160) : ''
+            });
+        });
+
+        return {
+            text_excerpt: innerText.slice(0, 1500),
+            prices_raw: all,
+            buttons: buttons,
+            width: Math.round(root.getBoundingClientRect().width),
+            height: Math.round(root.getBoundingClientRect().height),
+        };
+    }
+    """
+
+
+def detect_decline_popups(page) -> list[dict]:
+    """Detecta popups de downsell escondidos no DOM e revelados pelo botão decline.
+
+    Retorna lista de sub-etapas detectadas. Cada sub-etapa tem o mesmo schema
+    de uma etapa normal (step, page_url, advertised_price_usd, accept_url,
+    decline_url, text_excerpt, etc.) mas com origin='popup_modal' indicando
+    como foi detectada.
+
+    Custo: ~+2-3s por etapa onde existe trigger popup.
+    """
+    sub_steps: list[dict] = []
+
+    # 1. Tem botões trigger?
+    try:
+        triggers = page.evaluate(r"""(selector) => {
+            const els = document.querySelectorAll(selector);
+            return Array.from(els).slice(0, 5).map((el, i) => {
+                if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `trigger-${i}`;
+                return {
+                    key: el.dataset.fnAnalyzerKey,
+                    tag: el.tagName.toLowerCase(),
+                    text: (el.innerText || '').trim().slice(0, 120),
+                    className: typeof el.className === 'string' ? el.className.slice(0,160) : '',
+                };
+            });
+        }""", POPUP_TRIGGER_SELECTOR)
+    except Exception:
+        triggers = []
+
+    if not triggers:
+        return sub_steps
+
+    # 2. Snapshot do estado dos elementos popup ANTES de qualquer clique
+    try:
+        snap_before = page.evaluate(POPUP_STATE_SNAPSHOT_JS) or []
+    except Exception:
+        snap_before = []
+    visible_before = {e["key"] for e in snap_before if e.get("visible")}
+
+    page_url = page.url
+    # 3. Para cada trigger, clica e mede o que foi revelado
+    for trigger_idx, trigger in enumerate(triggers):
+        key = trigger.get("key")
+        if not key:
+            continue
+        # Click: tenta locator com force; fallback para JS click
+        try:
+            page.locator(f'[data-fn-analyzer-key="{key}"]').first.click(
+                force=True, timeout=3000, no_wait_after=True
+            )
+        except Exception:
+            try:
+                page.evaluate(
+                    """(k) => { const el = document.querySelector(`[data-fn-analyzer-key="${k}"]`); if (el) el.click(); }""",
+                    key,
+                )
+            except Exception:
+                continue
+
+        # Espera mínima para JS handler revelar o popup
+        page.wait_for_timeout(800)
+
+        # 4. Snapshot do estado APÓS o clique e diff
+        try:
+            snap_after = page.evaluate(POPUP_STATE_SNAPSHOT_JS) or []
+        except Exception:
+            snap_after = []
+
+        # Candidatos a popup revelado: estavam invisíveis antes, agora visíveis
+        # e com tamanho razoável (>= 200x100 pra evitar elementos pequenos).
+        revealed = []
+        for e in snap_after:
+            if not e.get("visible"):
+                continue
+            if e.get("key") in visible_before:
+                continue
+            if (e.get("width") or 0) < 200 or (e.get("height") or 0) < 100:
+                continue
+            revealed.append(e)
+
+        if not revealed:
+            continue
+
+        # Pega o MAIOR elemento revelado (mais provável de ser o container
+        # principal do popup; elementos filhos também aparecem mas seus pais
+        # contém todo o texto).
+        revealed.sort(key=lambda x: x["width"] * x["height"], reverse=True)
+        main_revealed = revealed[0]
+        rkey = main_revealed["key"]
+
+        # 5. Extrai conteúdo escopado ao elemento revelado
+        try:
+            content = page.evaluate(POPUP_SCOPED_EXTRACT_JS, rkey)
+        except Exception:
+            content = None
+
+        if not content:
+            continue
+
+        # Decide accept_url / decline_url no escopo do popup
+        accept_url, decline_url = None, None
+        for b in content.get("buttons") or []:
+            href = b.get("href") or ""
+            text = (b.get("text") or "").lower()
+            href_l = href.lower()
+            is_accept_url = "buygoods.com/secure/upsell" in href_l
+            is_accept_text = any(t in text for t in ("yes", "add to my order",
+                                                     "upgrade", "get my", "sim, quero"))
+            is_decline_text = any(t in text for t in ("no thanks", "no, thanks", "decline",
+                                                      "skip", "não", "no thank you"))
+            if (is_accept_url or is_accept_text) and not accept_url:
+                accept_url = urljoin(page_url, href) if href else None
+            elif is_decline_text and not decline_url and href:
+                decline_url = urljoin(page_url, href)
+
+        # Preços: usa MESMA heurística do extract_prices_structured (extrator
+        # principal): prioriza preço com CTA hint; sem CTA, pega o MENOR
+        # preço não-âncora. Âncoras (riscados ou contexto "regular price")
+        # vão pra lista separada.
+        prices_raw = content.get("prices_raw") or []
+        anchor_values = sorted({
+            round(p["value"], 2) for p in prices_raw
+            if p.get("struck") or p.get("anchor_hint")
+        }, reverse=True)
+        non_anchor_cta = [
+            p["value"] for p in prices_raw
+            if p.get("cta_hint") and not (p.get("struck") or p.get("anchor_hint"))
+        ]
+        non_anchor_all = [
+            p["value"] for p in prices_raw
+            if not (p.get("struck") or p.get("anchor_hint"))
+        ]
+        if non_anchor_cta:
+            # Várias páginas mostram "Just $114!" como CTA; min() pega o real.
+            advertised = min(non_anchor_cta)
+        elif non_anchor_all:
+            advertised = min(non_anchor_all)
+        else:
+            advertised = None
+
+        sub_step = {
+            "step": f"Popup {trigger_idx + 1}",
+            "origin": "popup_modal",
+            "trigger_text": trigger.get("text"),
+            "trigger_className": trigger.get("className"),
+            "page_url": page_url,  # mesma URL (popup intra-página)
+            "title": (content.get("text_excerpt") or "").split("\n")[0][:100] or "Downsell em popup",
+            "advertised_price_usd": advertised,
+            "anchor_prices_usd": anchor_values[:5],
+            "accept_url": accept_url,
+            "decline_url": decline_url,
+            "text_excerpt": content.get("text_excerpt") or "",
+            "popup_container": {
+                "tag": main_revealed.get("tag"),
+                "id": main_revealed.get("id"),
+                "className": main_revealed.get("className"),
+                "width": main_revealed.get("width"),
+                "height": main_revealed.get("height"),
+            },
+            "risk_flags": detect_risk_flags(content.get("text_excerpt") or ""),
+        }
+        sub_steps.append(sub_step)
+
+        # Atualiza visible_before para próximos triggers não repetirem o mesmo popup
+        visible_before.update({e["key"] for e in revealed})
+
+    return sub_steps
+
+
 def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict | None:
     """Segue a URL de aceitar e captura o preço real no fallback do checkout."""
     if not accept_url:
@@ -1381,6 +1759,26 @@ def scrape_step(browser_context, url: str, step_label: str,
             or parsed_url["product_codename"]
         )
 
+        # Onda 5: detecta popups de downsell (cliques em .popupopen* revelam
+        # modais escondidos com ofertas próprias). Pausa o network listener
+        # durante o clique para não poluir tracking_pixels com requests
+        # disparadas pelo handler do popup.
+        sub_steps: list[dict] = []
+        try:
+            page.remove_listener("request", _on_request)
+        except Exception:
+            pass
+        try:
+            sub_steps = detect_decline_popups(page) or []
+        except Exception as exc:
+            sub_steps = [{"error": f"falha em detect_decline_popups: {exc}"}]
+        # Re-instala listener (para etapas futuras na mesma page — embora
+        # esta page já vá ser fechada no finally, defensividade).
+        try:
+            page.on("request", _on_request)
+        except Exception:
+            pass
+
         step_data.update({
             "title": title,
             "product_codename": effective_codename,
@@ -1396,6 +1794,7 @@ def scrape_step(browser_context, url: str, step_label: str,
             "cookies_storage": cookies_storage,
             "legal_links": legal_links.get("all", []),
             "legal_links_external": legal_links.get("external", []),
+            "sub_steps": sub_steps,
             "text_excerpt": body_text[:1500],
         })
         return step_data
@@ -1485,8 +1884,19 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                 label = f"Etapa {step_index}"
                 status(f"Analisando {label} — {urlparse(current_url).netloc}")
 
-                step_url = with_simulated_params(current_url)
+                # Navega como COMPRADOR REAL (com chaves de cloaking) — ativa
+                # popups de downsell e qualquer conteúdo gated pelo cloaker.
+                step_url = with_buyer_params(current_url, buyer_params)
                 step = scrape_step(context, step_url, label, page_url=current_url)
+
+                # Onda 5: feedback de popups detectados
+                sub_steps = step.get("sub_steps") or []
+                if sub_steps:
+                    n_with_url = sum(1 for s in sub_steps if s.get("accept_url"))
+                    status(
+                        f"  └ {len(sub_steps)} popup(s) de downsell detectados "
+                        f"({n_with_url} com accept_url)."
+                    )
 
                 if step.get("accept_url"):
                     status(f"  └ Capturando preço real (fallback de checkout)...")
@@ -1697,12 +2107,34 @@ frequentemente operam cross-sell de produtos relacionados no mesmo funil.
 """.strip()
 
 
+def _render_sub_step_li(sub: dict) -> str:
+    """Renderiza uma sub-etapa (popup de downsell) como <li> indentada."""
+    label = _esc(sub.get("step"))
+    title = _esc(sub.get("title") or "Downsell em popup")
+    trigger = _esc((sub.get("trigger_text") or "")[:80])
+    advertised = sub.get("advertised_price_usd")
+    advertised_html = (
+        f'<code>{_fmt_usd(advertised)}</code>' if advertised is not None else "—"
+    )
+    return f"""
+    <li style="margin-top:0.5rem">
+      <strong>↳ {label} — {title}</strong>
+      <span style="color:#a855f7;font-size:0.85em">(popup, gatilho: "{trigger}")</span><br>
+      <span style="color:#6b7280">Preço anunciado:</span> {advertised_html}<br>
+      <span style="color:#059669">Aceitar:</span> {_link(sub.get("accept_url"))}<br>
+      <span style="color:#dc2626">Recusar:</span> {_link(sub.get("decline_url"))}
+    </li>"""
+
+
 def render_funnel_map_html(funnel_data: dict) -> str:
     """Bloco: mapa do funil em árvore (uma <ul> por etapa com 3 links).
 
     Quando uma etapa tem cloaking detectado, mostra AMBAS URLs: a versão do
     comprador real (primary, com parâmetros propagados) e a versão fake do
     revisor (alternate, sem parâmetros), com aviso visual.
+
+    Quando uma etapa tem sub-etapas (popups de downsell revelados por clique),
+    elas aparecem indentadas dentro da etapa pai com indicador "↳".
     """
     items = []
     for step in funnel_data.get("steps") or []:
@@ -1727,12 +2159,24 @@ def render_funnel_map_html(funnel_data: dict) -> str:
                 f'{_link(urls["primary"])}<br>'
             )
 
+        # Sub-etapas (popups)
+        sub_steps = step.get("sub_steps") or []
+        sub_html = ""
+        valid_subs = [s for s in sub_steps if not s.get("error")]
+        if valid_subs:
+            sub_lis = "".join(_render_sub_step_li(s) for s in valid_subs)
+            sub_html = (
+                f'<ul style="border-left:2px solid #a855f7;margin-top:0.5rem;'
+                f'padding-left:0.75rem;list-style:none">{sub_lis}\n  </ul>'
+            )
+
         items.append(f"""
   <li>
     <strong>{label} — {title}</strong>{codename_html}<br>
     {page_section}
     <span style="color:#059669">Aceitar:</span> {_link(step.get("accept_url"))}<br>
     <span style="color:#dc2626">Recusar:</span> {_link(step.get("decline_url"))}
+    {sub_html}
   </li>""")
     if not items:
         items = ["<li>Nenhuma etapa mapeada.</li>"]
@@ -1807,6 +2251,26 @@ def render_prices_html(funnel_data: dict) -> str:
       <td>{_fmt_usd(real)}</td>
       <td style="color:#6b7280">{anchors_str}</td>
       <td>{status}</td>
+    </tr>""")
+
+        # Sub-etapas (popups de downsell): linhas indentadas, sem coluna "cobrado"
+        # (fallback de checkout não é executado para popups — usaria mesma URL
+        # do upsell pai). Coluna "Cobrado" mostra "—".
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            sub_label = _esc(sub.get("step"))
+            sub_advertised = sub.get("advertised_price_usd")
+            sub_anchors = sub.get("anchor_prices_usd") or []
+            sub_anchors_str = ", ".join(_fmt_usd(a) for a in sub_anchors) if sub_anchors else "—"
+            rows.append(f"""
+    <tr style="background:#faf5ff">
+      <td style="padding-left:1.5rem">↳ <em>{sub_label}</em> <span style="color:#a855f7;font-size:0.85em">(popup)</span></td>
+      <td>{_link(sub.get("accept_url"))}</td>
+      <td>{_fmt_usd(sub_advertised)}</td>
+      <td><span style="color:#9ca3af">— (popup intra-página)</span></td>
+      <td style="color:#6b7280">{sub_anchors_str}</td>
+      <td><span style="color:#a855f7">Downsell em popup</span></td>
     </tr>""")
 
     if not rows:
@@ -2413,6 +2877,114 @@ def render_dark_patterns_html(funnel_data: dict) -> str:
 """.strip()
 
 
+def render_popups_html(funnel_data: dict) -> str:
+    """Bloco: downsells em popup (sub-etapas).
+
+    Retorna string vazia se nenhuma sub-etapa foi detectada (Claude deve omitir
+    a section conforme regra do system prompt).
+    """
+    steps = funnel_data.get("steps") or []
+    all_subs = []
+    for step in steps:
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            all_subs.append({"parent": step.get("step"), "sub": sub})
+
+    if not all_subs:
+        return ""
+
+    # Cards agregados
+    n_popups = len(all_subs)
+    n_with_accept = sum(1 for s in all_subs if s["sub"].get("accept_url"))
+    n_with_decline = sum(1 for s in all_subs if s["sub"].get("decline_url"))
+    n_with_price = sum(1 for s in all_subs if s["sub"].get("advertised_price_usd") is not None)
+    all_flags = {}
+    for s in all_subs:
+        for cat, kws in (s["sub"].get("risk_flags") or {}).items():
+            all_flags.setdefault(cat, set()).update(kws)
+
+    cards = f"""
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
+  {_card_html("Downsells em popup", str(n_popups),
+              "#a855f7" if n_popups else "#111827")}
+  {_card_html("Popups com Aceitar", str(n_with_accept))}
+  {_card_html("Popups com Recusar", str(n_with_decline))}
+  {_card_html("Popups com preço extraído", str(n_with_price))}
+  {_card_html("Categorias de flag em popups", str(len(all_flags)),
+              "#dc2626" if all_flags else "#059669")}
+</div>
+""".strip()
+
+    # Tabela detalhada
+    rows = []
+    for entry in all_subs:
+        parent = _esc(entry["parent"])
+        sub = entry["sub"]
+        sub_label = _esc(sub.get("step"))
+        trigger = _esc((sub.get("trigger_text") or "")[:80])
+        advertised = sub.get("advertised_price_usd")
+        anchors = sub.get("anchor_prices_usd") or []
+        anchors_str = (
+            ", ".join(_fmt_usd(a) for a in anchors) if anchors else "—"
+        )
+        rows.append(f"""
+    <tr>
+      <td>{parent}</td>
+      <td>{sub_label}</td>
+      <td><span style="color:#6b7280">{trigger}</span></td>
+      <td>{_fmt_usd(advertised)}</td>
+      <td style="color:#6b7280">{anchors_str}</td>
+      <td>{_link(sub.get("accept_url"))}</td>
+      <td>{_link(sub.get("decline_url"))}</td>
+    </tr>""")
+
+    # Excerpts de texto + flags por popup (lista detalhada)
+    excerpts_html = ""
+    for entry in all_subs:
+        sub = entry["sub"]
+        flags = sub.get("risk_flags") or {}
+        flags_html = ""
+        if flags:
+            flags_items = "".join(
+                f"<li><strong>{html.escape(cat)}</strong>: "
+                f'{", ".join(f"<code>{_esc(k)}</code>" for k in kws)}</li>'
+                for cat, kws in flags.items()
+            )
+            flags_html = f"<ul>{flags_items}</ul>"
+        text = (sub.get("text_excerpt") or "").strip()[:400]
+        excerpts_html += f"""
+<div style="background:#faf5ff;border-left:3px solid #a855f7;padding:0.8rem 1rem;margin:0.8rem 0">
+  <p style="margin:0 0 0.4rem"><strong>{_esc(entry['parent'])} → {_esc(sub.get('step'))}</strong> · trigger: "{_esc((sub.get('trigger_text') or '')[:80])}"</p>
+  <p style="margin:0 0 0.4rem;color:#4b5563;font-size:0.9em">{_esc(text)}</p>
+  {flags_html}
+</div>
+""".strip()
+
+    return f"""
+<h2>Downsells em popup (sub-etapas)</h2>
+<p style="font-size:0.85rem;color:#6b7280">
+Estes downsells não navegam para nova URL — são modais revelados ao clicar
+em botões "Recusar" específicos da página upsell. O sistema detectou
+clicando em todos os elementos com classe começando em <code>popupopen</code>
+e coletando preço, links e flags do conteúdo revelado.
+</p>
+{cards}
+<table>
+  <thead>
+    <tr>
+      <th>Etapa pai</th><th>Popup</th><th>Gatilho (texto)</th>
+      <th>Preço</th><th>Âncoras</th><th>Aceitar</th><th>Recusar</th>
+    </tr>
+  </thead>
+  <tbody>{"".join(rows)}
+  </tbody>
+</table>
+<h3>Conteúdo capturado por popup</h3>
+{excerpts_html}
+""".strip()
+
+
 def render_factual_blocks(funnel_data: dict) -> dict:
     """Renderiza todos os blocos factuais e retorna como dict para o prompt."""
     return {
@@ -2423,6 +2995,7 @@ def render_factual_blocks(funnel_data: dict) -> dict:
         "cloaking_dom_html": render_cloaking_dom_html(funnel_data),
         "network_html": render_network_html(funnel_data),
         "dark_patterns_html": render_dark_patterns_html(funnel_data),
+        "popups_html": render_popups_html(funnel_data),
     }
 
 
@@ -2445,7 +3018,7 @@ def generate_report(funnel_data: dict) -> str:
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     user_message = (
-        "Os 7 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
+        "Os 8 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
         "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
         "cru ao final como fonte de verdade para a parte interpretativa (resumo, "
         "análises, insights, veredicto, recomendações).\n\n"
@@ -2470,6 +3043,9 @@ def generate_report(funnel_data: dict) -> str:
         "<<<DARK_PATTERNS>>>\n"
         f"{blocks['dark_patterns_html']}\n"
         "<<</DARK_PATTERNS>>>\n\n"
+        "<<<POPUPS>>>\n"
+        f"{blocks['popups_html']}\n"
+        "<<</POPUPS>>>\n\n"
         "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
         f"```json\n{payload}\n```"
     )
