@@ -65,12 +65,16 @@ Receberá dados estruturados de um funil de vendas coletados por web scraping.
 Sua tarefa é gerar um relatório consolidado em português brasileiro com:
 
 1. Mapa completo do funil em formato de árvore de decisão. Para CADA etapa,
-   inclua os links mapeados como `<a href="URL" target="_blank" rel="noopener">`:
-   - URL da própria etapa (usar `url` ou `step_url` do JSON)
-   - Link "Aceitar" (usar `accept_url`) e link "Recusar" (usar `decline_url`)
+   inclua os links mapeados como `<a href="URL" target="_blank" rel="noopener">URL</a>`:
+   - **Página da etapa** (usar `page_url` do JSON — é a URL canônica do
+     upsell/downsell, ex: `getsite.com/bg/Upsell01/`). NUNCA use `scraped_url`
+     nem `accept_url` aqui — esses apontam para o checkout do BuyGoods, não
+     para a página real.
+   - **Link Aceitar** (usar `accept_url`) — vai para o checkout do BuyGoods.
+   - **Link Recusar** (usar `decline_url`) — próxima etapa do funil.
    Quando algum link estiver ausente (None), escreva "—" no lugar.
 2. Tabela comparando preço anunciado vs preço real cobrado em cada etapa.
-   Inclua uma coluna "Link" com `<a>` apontando para a URL da etapa.
+   Inclua uma coluna "Página" com `<a href="page_url">page_url</a>`.
 3. Alertas de discrepância de preço (anunciado diferente do cobrado)
 4. Flags de risco identificadas: autoship, cobrança recorrente, urgência falsa,
    uso de celebridades ou médicos fictícios, pressão psicológica
@@ -80,8 +84,9 @@ Regras de formatação:
 - Use HTML semântico (h2, h3, table, ul, strong, p, a).
 - Não use markdown — apenas HTML. Não inclua <html>, <head> ou <body>.
 - Todo `<a>` deve ter `target="_blank" rel="noopener"` para abrir em nova aba.
-- Use texto curto e descritivo no link (ex: "abrir página", "ver checkout"),
-  nunca cole a URL bruta como texto do link."""
+- **O texto visível do link DEVE ser a URL completa**, exatamente como ela
+  aparece no `href`. Não use rótulos curtos tipo "abrir página" — o usuário
+  precisa ler a URL inteira além de poder clicar."""
 
 
 app = Flask(__name__)
@@ -229,12 +234,19 @@ def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict |
         page.close()
 
 
-def scrape_step(browser_context, url: str, step_label: str) -> dict:
-    """Coleta dados de uma página do funil (Upsell, Downsell ou checkout inicial)."""
+def scrape_step(browser_context, url: str, step_label: str,
+                page_url: str | None = None) -> dict:
+    """Coleta dados de uma página do funil (Upsell, Downsell ou checkout inicial).
+
+    `url` é a URL navegada pelo Playwright (pode conter params simulados).
+    `page_url` é a URL canônica da página (ex: getsite.com/bg/Upsell01/) — exposta
+    no relatório para o usuário clicar. Se omitida, usa `url`.
+    """
     page = browser_context.new_page()
     step_data: dict = {
         "step": step_label,
-        "url": url,
+        "page_url": page_url or url,
+        "scraped_url": url,
         "loaded": False,
     }
     try:
@@ -330,7 +342,7 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                 status(f"Analisando {label} — {urlparse(current_url).netloc}")
 
                 step_url = with_simulated_params(current_url)
-                step = scrape_step(context, step_url, label)
+                step = scrape_step(context, step_url, label, page_url=current_url)
 
                 if step.get("accept_url"):
                     status(f"  └ Capturando preço real (fallback de checkout)...")
