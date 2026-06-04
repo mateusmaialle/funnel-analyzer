@@ -90,20 +90,37 @@ introduções ou conclusões fora do template. Use apenas o que está no JSON.
 <h2>Preços</h2>
 <table>
   <thead>
-    <tr><th>Etapa</th><th>Página</th><th>Preço anunciado (USD)</th><th>Preço real cobrado (USD)</th><th>Discrepância</th></tr>
+    <tr><th>Etapa</th><th>Página</th><th>Anunciado (USD)</th><th>Cobrado (USD)</th><th>Âncoras riscadas (USD)</th><th>Status</th></tr>
   </thead>
   <tbody>
-    <!-- Uma linha por etapa. Preço anunciado = MAIOR valor em advertised_prices_usd.
-         Preço real = fallback_check.real_price_usd. Discrepância = "Sim" se diferem em mais
-         de 0.01, "Não" se iguais, "—" se algum estiver ausente. -->
+    <!-- Uma linha por etapa. Use:
+         - Anunciado = `advertised_price_usd` (preço de venda real, NÃO usar âncora)
+         - Cobrado = `fallback_check.real_price_usd`
+         - Âncoras = `anchor_prices_usd` separados por vírgula (apenas referência, NÃO usar como anunciado)
+         - Status: ver regra abaixo. -->
   </tbody>
 </table>
 
-<h2>Alertas de discrepância</h2>
+<p style="font-size:0.85rem;color:#6b7280">
+Âncoras riscadas são preços apresentados como "valor original" ou cortados visualmente —
+servem apenas para ancorar percepção, não são o preço cobrado.
+</p>
+
+<h2>Discrepâncias de cobrança</h2>
 <ul>
-  <!-- Um <li> por etapa onde preço anunciado != preço real. Formato:
-       "Etapa X: anunciado $Y, cobrado $Z (diferença $W)". Se não houver discrepâncias,
-       escreva apenas: <li>Nenhuma discrepância detectada.</li> -->
+  <!-- IMPORTANTE: o que importa para detecção de golpe é COBRADO > ANUNCIADO.
+       O contrário (cobrado < anunciado) é raro e tipicamente indica erro de
+       coleta ou desconto promocional — NUNCA tratar como sinal de golpe.
+
+       Para cada etapa:
+       - Se cobrado > anunciado em mais de $0.50:
+         <li><strong>Etapa X — Surpresa de cobrança:</strong> anunciado $A, cobrado $B (cliente paga $C a mais).</li>
+       - Se cobrado < anunciado em mais de $0.50:
+         <li><strong>Etapa X — Possível erro de coleta:</strong> anunciado $A, cobrado $B. Cobrado MENOR que anunciado — improvável ser golpe; pode ser desconto promocional ou preço âncora capturado incorretamente.</li>
+       - Se preços iguais (±$0.50) ou algum ausente: NÃO listar.
+
+       Se nenhuma etapa tem discrepância relevante:
+       <li>Nenhuma surpresa de cobrança detectada.</li> -->
 </ul>
 
 <h2>Flags de risco</h2>
@@ -114,16 +131,34 @@ introduções ou conclusões fora do template. Use apenas o que está no JSON.
        Se nenhuma flag em nenhuma etapa, escreva: <li>Nenhuma flag de risco identificada.</li> -->
 </ul>
 
+<h2>Insights da análise</h2>
+<p>
+  <!-- ESTA é a única seção onde você tem liberdade interpretativa. Traga 2-4 parágrafos
+       curtos com observações qualitativas que NÃO são deriváveis mecanicamente das
+       seções acima. Exemplos do que pode aparecer aqui:
+       - Padrão da copy (promessa específica, gatilho usado, formato do funil)
+       - Coerência entre etapas (upsells fazem sentido com o produto principal?)
+       - Comparação com práticas típicas de mercado BuyGoods
+       - Pontos de atenção que não viraram flag automática mas chamam atenção
+         (ex: linguagem agressiva, claims médicos não verificáveis, garantias suspeitas)
+       - Hipótese sobre o público-alvo e estratégia comercial
+       Seja factual e específico — cite trechos do `text_excerpt` quando relevante.
+       NÃO repita o que já está no Mapa, na Tabela ou nas Flags. -->
+</p>
+
 <h2>Veredicto</h2>
 <p><strong>Classificação:</strong> [escolher exatamente um]: Legítimo | Suspeito | Golpe Provável</p>
-<p><strong>Justificativa:</strong> [2-4 frases factuais baseadas nos dados acima — cite explicitamente
-quais discrepâncias e flags justificam a classificação. Não introduza informação que não esteja no JSON.]</p>
+<p><strong>Justificativa:</strong> [2-4 frases factuais baseadas nas seções acima — cite explicitamente
+quais surpresas de cobrança e flags justificam a classificação. Não introduza informação que não esteja no JSON.]</p>
 
 # CRITÉRIOS DE CLASSIFICAÇÃO (use literalmente)
 
-- **Legítimo**: sem discrepâncias de preço E sem flags de risco.
-- **Suspeito**: 1-2 flags de risco OU discrepância < $5 em qualquer etapa.
-- **Golpe Provável**: ≥3 flags de risco OU discrepância ≥ $5 em qualquer etapa OU
+Apenas **surpresas de cobrança** (cobrado > anunciado) contam como sinal de golpe.
+"Possível erro de coleta" (cobrado < anunciado) NÃO conta.
+
+- **Legítimo**: sem surpresas de cobrança E sem flags de risco.
+- **Suspeito**: 1-2 flags de risco OU surpresa de cobrança < $5 em qualquer etapa.
+- **Golpe Provável**: ≥3 flags de risco OU surpresa de cobrança ≥ $5 em qualquer etapa OU
   flag de `recorrencia` (autoship/subscription) detectada."""
 
 
@@ -191,6 +226,126 @@ def extract_prices_from_text(text: str) -> list[float]:
             except ValueError:
                 continue
     return found
+
+
+# JS executado no contexto da página: percorre o DOM, identifica preços
+# âncora (riscados via <s>, <del>, <strike> ou CSS line-through) e preços
+# reais (qualquer outro $XXX). Marca também se o preço está próximo de um
+# CTA, palavras tipo "today/now/total" ou de uma palavra-âncora ("was",
+# "regular", "normally", "valor original").
+EXTRACT_PRICES_JS = r"""
+() => {
+    const PRICE_RE = /\$\s*(\d+(?:[.,]\d{2})?)/g;
+    const ANCHOR_HINTS = ["was", "were", "regularly", "regular price", "normally",
+                          "originally", "retail", "list price", "preço original",
+                          "valor original", "antes", "de:"];
+    const CTA_HINTS = ["today", "now", "your price", "you pay", "total", "checkout",
+                       "order", "buy now", "claim", "yes,", "add to my order", "preço hoje"];
+
+    const isStruck = (el) => {
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            const tag = cur.tagName.toLowerCase();
+            if (tag === "s" || tag === "del" || tag === "strike") return true;
+            try {
+                const cs = window.getComputedStyle(cur);
+                const td = (cs.textDecorationLine || cs.textDecoration || "");
+                if (td.includes("line-through")) return true;
+            } catch (e) {}
+        }
+        return false;
+    };
+
+    const results = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+        const text = node.nodeValue || "";
+        if (!text.includes("$")) continue;
+        let m;
+        PRICE_RE.lastIndex = 0;
+        while ((m = PRICE_RE.exec(text)) !== null) {
+            const raw = m[1].replace(",", ".");
+            const value = parseFloat(raw);
+            if (!isFinite(value) || value < 0.01 || value > 10000) continue;
+
+            const parent = node.parentElement;
+            if (!parent) continue;
+
+            const struck = isStruck(parent);
+            // Contexto de 80 chars ao redor do match
+            const start = Math.max(0, m.index - 80);
+            const end = Math.min(text.length, m.index + m[0].length + 80);
+            const ctx = text.slice(start, end).toLowerCase();
+            // Subir até 2 níveis no DOM pra pegar texto vizinho
+            let neighborText = "";
+            let cur = parent;
+            for (let i = 0; i < 2 && cur; i++) {
+                neighborText += " " + (cur.innerText || "").slice(0, 400).toLowerCase();
+                cur = cur.parentElement;
+            }
+            const combined = ctx + " " + neighborText;
+
+            const hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
+            const hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
+
+            results.push({
+                value: value,
+                struck: struck,
+                anchor_hint: hasAnchorHint,
+                cta_hint: hasCtaHint,
+            });
+        }
+    }
+    return results;
+}
+"""
+
+
+def extract_prices_structured(page) -> dict:
+    """Coleta preços do DOM separando âncoras (riscados/regular price) do real.
+
+    Retorna:
+        {
+            "real_advertised_usd": float | None,  # o preço de venda anunciado agora
+            "anchor_prices_usd": [float, ...],    # preços usados como âncora
+            "raw_candidates": [...],              # dump para debug/contexto Claude
+        }
+    """
+    try:
+        raw = page.evaluate(EXTRACT_PRICES_JS) or []
+    except Exception:
+        raw = []
+
+    real_candidates: list[float] = []
+    anchor_candidates: list[float] = []
+    for item in raw:
+        value = item.get("value")
+        if value is None:
+            continue
+        is_anchor = bool(item.get("struck")) or bool(item.get("anchor_hint"))
+        if is_anchor:
+            anchor_candidates.append(value)
+        else:
+            real_candidates.append(value)
+
+    # Heurística: preço CTA tem prioridade sobre o resto; se nenhum CTA, pega
+    # o MENOR preço não-âncora (lógica BuyGoods: o "agora" costuma ser o menor).
+    cta_prices = [
+        item["value"] for item in raw
+        if item.get("cta_hint") and not (item.get("struck") or item.get("anchor_hint"))
+    ]
+    if cta_prices:
+        real_price = min(cta_prices)
+    elif real_candidates:
+        real_price = min(real_candidates)
+    else:
+        real_price = None
+
+    return {
+        "real_advertised_usd": real_price,
+        "anchor_prices_usd": sorted(set(anchor_candidates), reverse=True)[:5],
+        "raw_candidates": raw[:30],  # corta pra não inflar payload
+    }
 
 
 def detect_risk_flags(text: str) -> dict[str, list[str]]:
@@ -295,14 +450,15 @@ def scrape_step(browser_context, url: str, step_label: str,
         title = page.title()
 
         parsed_url = parse_buygoods_url(page.url)
-        prices = extract_prices_from_text(body_text)
+        price_data = extract_prices_structured(page)
         links = collect_buygoods_links(page)
         risk = detect_risk_flags(body_text)
 
         step_data.update({
             "title": title,
             "product_codename": parsed_url["product_codename"],
-            "advertised_prices_usd": sorted(set(prices), reverse=True)[:5],
+            "advertised_price_usd": price_data["real_advertised_usd"],
+            "anchor_prices_usd": price_data["anchor_prices_usd"],
             "accept_url": links["accept"],
             "decline_url": links["decline"],
             "risk_flags": risk,
