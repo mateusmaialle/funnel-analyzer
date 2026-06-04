@@ -426,6 +426,103 @@ Cobrado < anunciado NUNCA conta como golpe (sentido inverso ao golpe).
 - O leitor vai LER o relatório inteiro — não tente economizar palavras."""
 
 
+# ---------------------------------------------------------------------------
+# SYSTEM_PROMPT_COMPACT — modo "Análise enxuta" (mapeamento documental).
+# Foco em estrutura, preços e codenames. SEM julgamento, SEM veredicto,
+# SEM recomendações, SEM análise narrativa profunda.
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT_COMPACT = """Você é um documentarista neutro de funis de venda BuyGoods.
+Está produzindo um RELATÓRIO ENXUTO para mapeamento de funil — sem julgar, sem
+classificar, sem recomendar. Apenas descrever o que foi coletado.
+
+# COMO O RELATÓRIO É MONTADO
+
+O sistema já gerou DETERMINISTICAMENTE 5 blocos HTML factuais que você receberá no
+user message como `<<<BLOCK_NAME>>>...<<</BLOCK_NAME>>>` markers:
+  - VALIDATION — tabela com checks de coerência do funil
+  - MAP_COMPACT — árvore compacta de etapas com codenames e preços
+  - PRICES_COMPACT — tabela enxuta (Etapa, Codename, Anunciado, Cobrado, Status)
+  - CLOAKING_SIMPLE — status de cloaking (sim/não) + URLs comprador real
+  - CODENAMES_BUMPS — lista flat de codenames e order bumps pré-marcados
+
+Você NÃO precisa reescrever esses blocos — cole exatamente como vieram. Sua tarefa
+é INTERCALAR um parágrafo curto (2-3 linhas) descritivo entre eles, mais um resumo
+de abertura.
+
+# ESTRUTURA OBRIGATÓRIA DA SAÍDA (cole os blocos exatamente onde indicado)
+
+<section>
+  <h2>Resumo</h2>
+  [1 parágrafo de 3-4 linhas. DESCREVA, NÃO JULGUE. Cite:
+   - Produto principal identificado (extrair do checkout codename, ex: GHY = Glyco)
+   - Número total de etapas (incluindo sub-etapas de popup)
+   - Ticket inicial (do checkout) e potencial máximo do funil (soma dos accept_url
+     se o cliente aceitasse tudo)
+   - Cloaking detectado: sim em N etapas / não detectado.
+   NADA AUTORAL. Sem termos como "padrão clássico", "agressivo", "suspeito".]
+</section>
+
+<section>
+  [COLE AQUI O BLOCO VALIDATION exatamente como recebido]
+
+  <p>[2-3 linhas descrevendo o que cada check significa para este funil
+  específico. Se tudo OK: "Todos os checks de coerência passaram — o funil tem
+  estrutura consistente". Se algum falhou: citar fato sem julgar.]</p>
+</section>
+
+<section>
+  [COLE AQUI O BLOCO MAP_COMPACT exatamente como recebido]
+  [COLE AQUI O BLOCO PRICES_COMPACT exatamente como recebido]
+
+  <p>[2-3 linhas descrevendo a estrutura: "O funil tem N etapas principais
+  com M sub-etapas (downsells em popup). Ticket inicial: $X. Potencial máximo
+  se aceitar todos os upsells: $Y."]</p>
+</section>
+
+<section>
+  [COLE AQUI O BLOCO CLOAKING_SIMPLE exatamente como recebido]
+
+  <p>[1-2 linhas explicando o conceito: "Cloaking = página serve conteúdo
+  diferente conforme parâmetros de URL. Aqui foi detectado em N etapas /
+  não foi detectado em nenhuma etapa."]</p>
+</section>
+
+<section>
+  [COLE AQUI O BLOCO CODENAMES_BUMPS exatamente como recebido]
+
+  <p>[2-3 linhas descrevendo: "N codenames únicos foram detectados. Padrão
+  observado: PP_ (checkout inicial), UP_ (upsell), DW_ (downsell), sufixo _OB
+  (variante com order bump). [Se houver bumps:] M order bumps pré-marcados
+  somam $X ao preço efetivo do upsell."]</p>
+</section>
+
+# CRITÉRIOS PROIBIDOS
+
+ABSOLUTAMENTE NÃO FAÇA:
+- Veredicto Legítimo / Suspeito / Golpe Provável.
+- Recomendações para o time (não há time leitor desse relatório).
+- Análise estratégica ou "Insights cruzados".
+- Comentar dark patterns, gamificação, manipulação psicológica.
+- Comentar network, tracking, pixels, PII, cookies.
+- Citar flags de risco textuais (urgencia_falsa, recorrencia, etc.).
+- Análise técnica de cloaking (scripts, DOM, MutationObserver).
+- Adjetivos de juízo de valor ("preocupante", "agressivo", "abusivo", "padrão
+  clássico de black hat", etc.). Use apenas descrições factuais.
+
+Se um bloco vier vazio (string vazia entre os markers), simplesmente OMITA a
+section correspondente — não escreva "nada detectado".
+
+# REGRAS DE FORMATAÇÃO
+
+- HTML puro (sem markdown, sem <html>/<head>/<body>).
+- Cole os 5 blocos EXATAMENTE como recebidos.
+- Use <section>, <h2>, <p>, <code> nas suas seções.
+- Português brasileiro, registro descritivo neutro, frases curtas.
+- Cite valores específicos: preços, codenames, número de etapas.
+- Cada parágrafo descritivo: MÁXIMO 3 linhas. Sem digressão."""
+
+
 app = Flask(__name__)
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
@@ -3704,6 +3801,297 @@ vinda do container <code>esconder</code> revelado após a VSL).
 """.strip()
 
 
+# ---------------------------------------------------------------------------
+# Renderizadores COMPACTOS — modo "Análise enxuta" (mapeamento documental).
+# Foco: estrutura + preços + codenames + popups. Sem julgamento, sem flags,
+# sem análise de network/PII/dark patterns/cloaking técnico detalhado.
+# ---------------------------------------------------------------------------
+
+
+def render_funnel_map_compact_html(funnel_data: dict) -> str:
+    """Mapa do funil compacto: 1 linha por etapa com codename, preço, URL única."""
+    items = []
+    for step in funnel_data.get("steps") or []:
+        label = _esc(step.get("step"))
+        title = _esc(step.get("title"))
+        codename = step.get("product_codename")
+        codename_html = f' <code>{_esc(codename)}</code>' if codename else ""
+        urls = _step_effective_urls(step)
+        advertised = step.get("advertised_price_usd")
+        price_html = (
+            f' · <strong>{_fmt_usd(advertised)}</strong>'
+            if advertised is not None else ""
+        )
+
+        # Linha de URL (única, prefere comprador real quando há cloaking)
+        url_line = f'<span style="color:#6b7280">URL:</span> {_link(urls["primary"])}'
+
+        # Sub-etapas: linha resumida por popup
+        sub_lis = []
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            sub_label = _esc(sub.get("step"))
+            sub_codename = sub.get("codename")
+            sub_advertised = sub.get("advertised_price_usd")
+            sub_cn_html = f' <code>{_esc(sub_codename)}</code>' if sub_codename else ""
+            sub_price = (
+                f' · <strong>{_fmt_usd(sub_advertised)}</strong>'
+                if sub_advertised is not None else ""
+            )
+            depth = sub.get("depth") or 1
+            prefix = "↳↳" if depth >= 2 else "↳"
+            sub_lis.append(
+                f'<li style="margin-left:{1.2 if depth >= 2 else 0}rem;color:#6b21a8">'
+                f'{prefix} {sub_label}{sub_cn_html}{sub_price}'
+                f'</li>'
+            )
+        sub_html = (
+            f'<ul style="list-style:none;padding-left:0.75rem;margin-top:0.3rem;'
+            f'border-left:2px solid #a855f7">{"".join(sub_lis)}</ul>'
+            if sub_lis else ""
+        )
+
+        items.append(f"""
+  <li style="margin-bottom:0.8rem">
+    <strong>{label} — {title}</strong>{codename_html}{price_html}<br>
+    {url_line}
+    {sub_html}
+  </li>""")
+
+    if not items:
+        items = ["<li>Nenhuma etapa mapeada.</li>"]
+
+    return f"""
+<h2>Mapa do funil (compacto)</h2>
+<ul style="list-style:none;padding-left:0">{"".join(items)}
+</ul>
+""".strip()
+
+
+def render_prices_compact_html(funnel_data: dict) -> str:
+    """Tabela de preços enxuta: 5 colunas (Etapa, Codename, Anunciado, Cobrado, Status)."""
+    rows = []
+    for step in funnel_data.get("steps") or []:
+        label = _esc(step.get("step"))
+        codename = step.get("product_codename")
+        codename_html = f'<code>{_esc(codename)}</code>' if codename else "—"
+        advertised = step.get("advertised_price_usd")
+        fb = step.get("fallback_check") or {}
+        real = fb.get("real_price_usd")
+        if advertised is None or real is None:
+            status = '<span style="color:#6b7280">— (dados incompletos)</span>'
+        else:
+            diff = real - advertised
+            if abs(diff) <= 0.50:
+                status = '<span style="color:#059669">OK</span>'
+            elif diff > 0:
+                status = (
+                    f'<span style="color:#dc2626;font-weight:600">'
+                    f'Surpresa de cobrança (+{_fmt_usd(diff)})</span>'
+                )
+            else:
+                status = '<span style="color:#f59e0b">Cobrado &lt; anunciado</span>'
+        rows.append(f"""
+    <tr>
+      <td>{label}</td>
+      <td>{codename_html}</td>
+      <td>{_fmt_usd(advertised)}</td>
+      <td>{_fmt_usd(real)}</td>
+      <td>{status}</td>
+    </tr>""")
+
+        # Sub-etapas (downsells em popup): linha indentada
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            sub_label = _esc(sub.get("step"))
+            sub_codename = sub.get("codename")
+            sub_cn_html = f'<code>{_esc(sub_codename)}</code>' if sub_codename else "—"
+            sub_advertised = sub.get("advertised_price_usd")
+            sub_effective = sub.get("effective_advertised_usd")
+            price_display = _fmt_usd(sub_advertised)
+            if sub_effective and sub_effective != sub_advertised:
+                price_display = f'{_fmt_usd(sub_advertised)} → <strong>{_fmt_usd(sub_effective)}</strong>'
+            depth = sub.get("depth") or 1
+            indent = "3rem" if depth >= 2 else "1.5rem"
+            prefix = "↳↳" if depth >= 2 else "↳"
+            rows.append(f"""
+    <tr style="background:#faf5ff">
+      <td style="padding-left:{indent}">{prefix} <em>{sub_label}</em></td>
+      <td>{sub_cn_html}</td>
+      <td>{price_display}</td>
+      <td><span style="color:#9ca3af">— (popup)</span></td>
+      <td><span style="color:#a855f7">Downsell</span></td>
+    </tr>""")
+
+    if not rows:
+        rows = ['<tr><td colspan="5">Nenhuma etapa coletada.</td></tr>']
+
+    return f"""
+<h2>Preços (compacto)</h2>
+<table>
+  <thead>
+    <tr><th>Etapa</th><th>Codename</th><th>Anunciado</th><th>Cobrado</th><th>Status</th></tr>
+  </thead>
+  <tbody>{"".join(rows)}
+  </tbody>
+</table>
+""".strip()
+
+
+def render_cloaking_simple_html(funnel_data: dict) -> str:
+    """Cloaking minimal: card + tabela 2 colunas (etapa, URL comprador) só se detectado.
+
+    Retorna string vazia se nenhuma etapa tem cloaking (Claude omite a section).
+    """
+    steps = funnel_data.get("steps") or []
+    cloaked_steps = []
+    for step in steps:
+        urls = _step_effective_urls(step)
+        if urls["cloaking"]:
+            cloaked_steps.append((step.get("step"), urls["primary"]))
+
+    if not cloaked_steps:
+        # Não retorna vazio — mostra o card verde, para o usuário ver
+        # explicitamente que checagem foi feita.
+        return f"""
+<h2>Cloaking</h2>
+<div style="display:flex;gap:10px;margin:14px 0">
+  {_card_html("Etapas com cloaking", f"0 de {len(steps)}", "#059669")}
+</div>
+<p style="font-size:0.9rem;color:#374151">
+Não foi detectada variação A/B condicional (cloaking) em nenhuma etapa.
+Revisores e compradores veem o mesmo conteúdo nas URLs deste funil.
+</p>
+""".strip()
+
+    rows = "".join(
+        f'<tr><td>{_esc(label)}</td><td>{_link(url)}</td></tr>'
+        for label, url in cloaked_steps
+    )
+
+    return f"""
+<h2>Cloaking</h2>
+<div style="display:flex;gap:10px;margin:14px 0">
+  {_card_html("Etapas com cloaking", f"{len(cloaked_steps)} de {len(steps)}", "#dc2626")}
+</div>
+<table>
+  <thead><tr><th>Etapa</th><th>URL do comprador real</th></tr></thead>
+  <tbody>{rows}</tbody>
+</table>
+""".strip()
+
+
+def render_codenames_bumps_html(funnel_data: dict) -> str:
+    """Lista flat de codenames + lista de order bumps pré-marcados."""
+    steps = funnel_data.get("steps") or []
+
+    # Codenames: ordem de aparição. Cada item tem (codename, contexto, preço).
+    codenames_seen: list[dict] = []
+    keys_seen: set[str] = set()
+
+    for step in steps:
+        step_label = step.get("step", "?")
+        # Codename principal da etapa
+        cn = step.get("product_codename")
+        if cn and cn not in keys_seen:
+            keys_seen.add(cn)
+            codenames_seen.append({
+                "codename": cn,
+                "context": f"{step_label} (etapa)",
+                "price": step.get("advertised_price_usd"),
+            })
+        # Sub-etapas
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            sub_cn = sub.get("codename")
+            if sub_cn and sub_cn not in keys_seen:
+                keys_seen.add(sub_cn)
+                codenames_seen.append({
+                    "codename": sub_cn,
+                    "context": f"{step_label} → {sub.get('step', '?')}",
+                    "price": sub.get("advertised_price_usd"),
+                })
+
+    if codenames_seen:
+        codenames_lis = "".join(
+            f'<li><code>{_esc(c["codename"])}</code> '
+            f'<span style="color:#6b7280">({_esc(c["context"])})</span>'
+            f'{" — " + _fmt_usd(c["price"]) if c["price"] is not None else ""}'
+            f'</li>'
+            for c in codenames_seen
+        )
+        codenames_html = (
+            f"<h3>Codenames detectados ({len(codenames_seen)})</h3>"
+            f"<ul>{codenames_lis}</ul>"
+        )
+    else:
+        codenames_html = (
+            "<h3>Codenames detectados</h3>"
+            "<p>Nenhum codename de produto detectado.</p>"
+        )
+
+    # Order bumps: só os checked=True E não-acceptance, de qualquer etapa
+    bumps_found: list[dict] = []
+    for step in steps:
+        step_label = step.get("step", "?")
+        for b in step.get("order_bumps") or []:
+            if b.get("checked") and not b.get("is_acceptance"):
+                bumps_found.append({
+                    "label": b.get("label") or "",
+                    "price": b.get("price_usd"),
+                    "context": f"{step_label} (upsell pós-VSL)",
+                })
+        # Bumps em sub-etapas (raro mas possível)
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            for b in sub.get("order_bumps") or []:
+                if b.get("checked") and not b.get("is_acceptance"):
+                    bumps_found.append({
+                        "label": b.get("label") or "",
+                        "price": b.get("price_usd"),
+                        "context": f"{step_label} → {sub.get('step', '?')} (popup)",
+                    })
+
+    if bumps_found:
+        bumps_lis = "".join(
+            f'<li>{_esc((b["label"] or "")[:120])} — '
+            f'<strong>{_fmt_usd(b["price"])}</strong> '
+            f'<span style="color:#6b7280">({_esc(b["context"])})</span>'
+            f'</li>'
+            for b in bumps_found
+        )
+        bumps_html = (
+            f"<h3>Order bumps pré-marcados ({len(bumps_found)})</h3>"
+            f"<ul>{bumps_lis}</ul>"
+        )
+    else:
+        bumps_html = (
+            "<h3>Order bumps pré-marcados</h3>"
+            "<p>Nenhum order bump pré-marcado detectado.</p>"
+        )
+
+    return f"""
+<h2>Codenames e order bumps</h2>
+{codenames_html}
+{bumps_html}
+""".strip()
+
+
+def render_compact_blocks(funnel_data: dict) -> dict:
+    """Versão enxuta dos blocos factuais para o modo 'mapeamento'."""
+    return {
+        "validation_html": render_validation_html(funnel_data),
+        "map_compact_html": render_funnel_map_compact_html(funnel_data),
+        "prices_compact_html": render_prices_compact_html(funnel_data),
+        "cloaking_simple_html": render_cloaking_simple_html(funnel_data),
+        "codenames_bumps_html": render_codenames_bumps_html(funnel_data),
+    }
+
+
 def render_factual_blocks(funnel_data: dict) -> dict:
     """Renderiza todos os blocos factuais e retorna como dict para o prompt."""
     return {
@@ -3722,58 +4110,90 @@ def render_factual_blocks(funnel_data: dict) -> dict:
 # Geração do relatório via Anthropic
 # ---------------------------------------------------------------------------
 
-def generate_report(funnel_data: dict) -> str:
+def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
     """Gera o relatório.
 
     Estratégia híbrida:
-      1. Python renderiza HTML determinístico das 5 seções factuais (tabelas, mapas).
-      2. Claude recebe esses blocos + JSON cru e produz narrativa profunda intercalada
-         (resumo, análises por seção, insights cruzados, veredicto, recomendações).
+      1. Python renderiza HTML determinístico das seções factuais (tabelas, mapas).
+      2. Claude recebe esses blocos + JSON cru e produz narrativa intercalada.
 
-    Resultado: fatos imutáveis entre execuções + análise extensa e detalhada.
+    Modos:
+      - "expanded" (default): 8 blocos + narrativa profunda + veredicto + recomendações.
+        max_tokens=16384.
+      - "compact": 5 blocos enxutos + 1 parágrafo descritivo por seção.
+        Sem julgamento, sem flags, sem veredicto. max_tokens=4000.
     """
     client = Anthropic(api_key=ANTHROPIC_API_KEY)
-    blocks = render_factual_blocks(funnel_data)
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
-    user_message = (
-        "Os 8 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
-        "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
-        "cru ao final como fonte de verdade para a parte interpretativa (resumo, "
-        "análises, insights, veredicto, recomendações).\n\n"
-        "<<<VALIDATION>>>\n"
-        f"{blocks['validation_html']}\n"
-        "<<</VALIDATION>>>\n\n"
-        "<<<FUNNEL_MAP>>>\n"
-        f"{blocks['funnel_map_html']}\n"
-        "<<</FUNNEL_MAP>>>\n\n"
-        "<<<PRICES>>>\n"
-        f"{blocks['prices_html']}\n"
-        "<<</PRICES>>>\n\n"
-        "<<<RISK_FLAGS>>>\n"
-        f"{blocks['risk_flags_html']}\n"
-        "<<</RISK_FLAGS>>>\n\n"
-        "<<<CLOAKING_DOM>>>\n"
-        f"{blocks['cloaking_dom_html']}\n"
-        "<<</CLOAKING_DOM>>>\n\n"
-        "<<<NETWORK>>>\n"
-        f"{blocks['network_html']}\n"
-        "<<</NETWORK>>>\n\n"
-        "<<<DARK_PATTERNS>>>\n"
-        f"{blocks['dark_patterns_html']}\n"
-        "<<</DARK_PATTERNS>>>\n\n"
-        "<<<DOWNSELLS>>>\n"
-        f"{blocks['downsells_html']}\n"
-        "<<</DOWNSELLS>>>\n\n"
-        "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
-        f"```json\n{payload}\n```"
-    )
+    if mode == "compact":
+        blocks = render_compact_blocks(funnel_data)
+        system_prompt = SYSTEM_PROMPT_COMPACT
+        max_tokens = 4000
+        user_message = (
+            "Os 5 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
+            "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
+            "cru ao final para o resumo e os parágrafos descritivos curtos.\n\n"
+            "<<<VALIDATION>>>\n"
+            f"{blocks['validation_html']}\n"
+            "<<</VALIDATION>>>\n\n"
+            "<<<MAP_COMPACT>>>\n"
+            f"{blocks['map_compact_html']}\n"
+            "<<</MAP_COMPACT>>>\n\n"
+            "<<<PRICES_COMPACT>>>\n"
+            f"{blocks['prices_compact_html']}\n"
+            "<<</PRICES_COMPACT>>>\n\n"
+            "<<<CLOAKING_SIMPLE>>>\n"
+            f"{blocks['cloaking_simple_html']}\n"
+            "<<</CLOAKING_SIMPLE>>>\n\n"
+            "<<<CODENAMES_BUMPS>>>\n"
+            f"{blocks['codenames_bumps_html']}\n"
+            "<<</CODENAMES_BUMPS>>>\n\n"
+            "JSON cru de toda a coleta (use para o resumo e parágrafos descritivos):\n"
+            f"```json\n{payload}\n```"
+        )
+    else:
+        blocks = render_factual_blocks(funnel_data)
+        system_prompt = SYSTEM_PROMPT
+        max_tokens = 16384
+        user_message = (
+            "Os 8 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
+            "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
+            "cru ao final como fonte de verdade para a parte interpretativa (resumo, "
+            "análises, insights, veredicto, recomendações).\n\n"
+            "<<<VALIDATION>>>\n"
+            f"{blocks['validation_html']}\n"
+            "<<</VALIDATION>>>\n\n"
+            "<<<FUNNEL_MAP>>>\n"
+            f"{blocks['funnel_map_html']}\n"
+            "<<</FUNNEL_MAP>>>\n\n"
+            "<<<PRICES>>>\n"
+            f"{blocks['prices_html']}\n"
+            "<<</PRICES>>>\n\n"
+            "<<<RISK_FLAGS>>>\n"
+            f"{blocks['risk_flags_html']}\n"
+            "<<</RISK_FLAGS>>>\n\n"
+            "<<<CLOAKING_DOM>>>\n"
+            f"{blocks['cloaking_dom_html']}\n"
+            "<<</CLOAKING_DOM>>>\n\n"
+            "<<<NETWORK>>>\n"
+            f"{blocks['network_html']}\n"
+            "<<</NETWORK>>>\n\n"
+            "<<<DARK_PATTERNS>>>\n"
+            f"{blocks['dark_patterns_html']}\n"
+            "<<</DARK_PATTERNS>>>\n\n"
+            "<<<DOWNSELLS>>>\n"
+            f"{blocks['downsells_html']}\n"
+            "<<</DOWNSELLS>>>\n\n"
+            "JSON cru de toda a coleta (use para interpretação e citação de detalhes):\n"
+            f"```json\n{payload}\n```"
+        )
 
     response = client.messages.create(
         model=CLAUDE_MODEL,
-        max_tokens=16384,  # aumentado: relatório agora tem narrativa extensa em ~9 seções
+        max_tokens=max_tokens,
         temperature=0,
-        system=SYSTEM_PROMPT,
+        system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
     parts = [
@@ -3788,13 +4208,16 @@ def generate_report(funnel_data: dict) -> str:
 # Job runner (thread) + endpoints
 # ---------------------------------------------------------------------------
 
-def run_analysis_job(job_id: str, checkout_url: str) -> None:
+def run_analysis_job(job_id: str, checkout_url: str, mode: str = "expanded") -> None:
     job = JOBS[job_id]
     status_queue: Queue = job["status_queue"]
     try:
         funnel_data = walk_funnel(checkout_url, status_queue)
-        status_queue.put("Enviando dados para Claude gerar o relatório...")
-        report_html = generate_report(funnel_data)
+        mode_label = "enxuta" if mode == "compact" else "expandida"
+        status_queue.put(
+            f"Enviando dados para Claude gerar o relatório ({mode_label})..."
+        )
+        report_html = generate_report(funnel_data, mode=mode)
         with JOBS_LOCK:
             job["report_html"] = report_html
             job["funnel_data"] = funnel_data
@@ -3817,6 +4240,9 @@ def index():
 def analyze():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
+    mode = (data.get("mode") or "expanded").strip().lower()
+    if mode not in ("compact", "expanded"):
+        mode = "expanded"
 
     is_valid, reason = validate_buygoods_checkout_url(url)
     if not is_valid:
@@ -3837,13 +4263,14 @@ def analyze():
             "funnel_data": None,
             "error": None,
             "created_at": time.time(),
+            "mode": mode,
         }
 
     thread = threading.Thread(
-        target=run_analysis_job, args=(job_id, url), daemon=True
+        target=run_analysis_job, args=(job_id, url, mode), daemon=True
     )
     thread.start()
-    return jsonify({"job_id": job_id})
+    return jsonify({"job_id": job_id, "mode": mode})
 
 
 @app.route("/stream/<job_id>")

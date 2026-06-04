@@ -43,12 +43,26 @@
                 placeholder="https://buygoods.com/secure/checkout.html?account_id=..."
                 class="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
             />
-            <button
-                id="analyze-btn"
-                class="mt-3 w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
-            >
-                Analisar Funil
-            </button>
+            <div class="mt-3 grid grid-cols-2 gap-3">
+                <button
+                    id="analyze-compact-btn"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
+                    title="Mapeamento documental: estrutura, preços, codenames. Sem julgamento."
+                >
+                    Análise enxuta
+                </button>
+                <button
+                    id="analyze-expanded-btn"
+                    class="bg-slate-700 hover:bg-slate-800 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
+                    title="Análise técnica completa com veredito, recomendações, cloaking, network, dark patterns."
+                >
+                    Análise expandida
+                </button>
+            </div>
+            <p class="text-xs text-slate-500 mt-2">
+                <strong>Enxuta:</strong> mapeamento documental rápido (~30s).
+                <strong>Expandida:</strong> análise completa com veredito (~60-90s).
+            </p>
         </section>
 
         <section id="status-section" class="hidden bg-white rounded-lg shadow-sm border border-slate-200 p-6 mb-6">
@@ -75,7 +89,8 @@
 <script>
     const $ = (id) => document.getElementById(id);
     const urlInput = $("url-input");
-    const btn = $("analyze-btn");
+    const compactBtn = $("analyze-compact-btn");
+    const expandedBtn = $("analyze-expanded-btn");
     const statusSection = $("status-section");
     const statusLog = $("status-log");
     const errorSection = $("error-section");
@@ -83,6 +98,11 @@
     const reportSection = $("report-section");
     const reportContent = $("report-content");
     const stepsMeta = $("steps-meta");
+
+    const ORIGINAL_LABELS = {
+        compact: "Análise enxuta",
+        expanded: "Análise expandida",
+    };
 
     function appendStatus(text) {
         const li = document.createElement("li");
@@ -104,36 +124,48 @@
         reportContent.innerHTML = "";
     }
 
-    btn.addEventListener("click", async () => {
+    function setBtnState(disabled, activeMode) {
+        [compactBtn, expandedBtn].forEach((b) => (b.disabled = disabled));
+        if (disabled && activeMode) {
+            const active = activeMode === "compact" ? compactBtn : expandedBtn;
+            active.textContent = "Analisando...";
+        } else {
+            compactBtn.textContent = ORIGINAL_LABELS.compact;
+            expandedBtn.textContent = ORIGINAL_LABELS.expanded;
+        }
+    }
+
+    async function runAnalysis(mode) {
         const url = urlInput.value.trim();
-        if (!url) { showError("Cole uma URL antes de analisar."); return; }
+        if (!url) {
+            showError("Cole uma URL antes de analisar.");
+            return;
+        }
 
         reset();
-        btn.disabled = true;
-        btn.textContent = "Analisando...";
+        setBtnState(true, mode);
         statusSection.classList.remove("hidden");
-        appendStatus("Enviando URL para o servidor...");
+        const modeLabel = mode === "compact" ? "enxuta" : "expandida";
+        appendStatus(`Análise ${modeLabel} iniciada. Enviando URL para o servidor...`);
 
         let jobId;
         try {
             const res = await fetch("/analyze", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url }),
+                body: JSON.stringify({ url, mode }),
             });
             const data = await res.json();
             if (!res.ok) {
                 const msg = data.error || "Erro ao iniciar análise";
                 showError(data.help ? `${msg}\n\n${data.help}` : msg);
-                btn.disabled = false;
-                btn.textContent = "Analisar Funil";
+                setBtnState(false);
                 return;
             }
             jobId = data.job_id;
         } catch (err) {
             showError(err.message);
-            btn.disabled = false;
-            btn.textContent = "Analisar Funil";
+            setBtnState(false);
             return;
         }
 
@@ -142,7 +174,9 @@
             try {
                 const payload = JSON.parse(e.data);
                 appendStatus(payload.message);
-            } catch { /* ignore keepalives */ }
+            } catch {
+                /* ignore keepalives */
+            }
         };
         evt.addEventListener("done", async () => {
             evt.close();
@@ -152,22 +186,24 @@
                 const data = await res.json();
                 if (data.status === "error") throw new Error(data.error);
                 reportContent.innerHTML = data.report_html;
-                stepsMeta.textContent = `${data.steps_count} etapas mapeadas`;
+                stepsMeta.textContent =
+                    `${data.steps_count} etapas mapeadas · modo ${modeLabel}`;
                 reportSection.classList.remove("hidden");
             } catch (err) {
                 showError(err.message);
             } finally {
-                btn.disabled = false;
-                btn.textContent = "Analisar Funil";
+                setBtnState(false);
             }
         });
         evt.onerror = () => {
             evt.close();
             showError("Conexão com servidor perdida.");
-            btn.disabled = false;
-            btn.textContent = "Analisar Funil";
+            setBtnState(false);
         };
-    });
+    }
+
+    compactBtn.addEventListener("click", () => runAnalysis("compact"));
+    expandedBtn.addEventListener("click", () => runAnalysis("expanded"));
 </script>
 </body>
 </html>
