@@ -691,11 +691,17 @@ def extract_prices_from_text(text: str) -> list[float]:
 EXTRACT_PRICES_JS = r"""
 () => {
     const PRICE_RE = /\$\s*(\d+(?:[.,]\d{2})?)/g;
+    // ANCHOR: preços que NÃO são o preço pago (riscado, economia, valor original).
+    // "save", "you save", "economiza" — comum em CTAs: "TOTAL: $1611 $348 — Save $1263"
     const ANCHOR_HINTS = ["was", "were", "regularly", "regular price", "normally",
                           "originally", "retail", "list price", "preço original",
-                          "valor original", "antes", "de:"];
+                          "valor original", "antes", "de:",
+                          "save", "you save", "economiza", "save $"];
+    // CTA: preço final pago, geralmente perto de chamadas pra ação ou totais.
+    // "for just $X" / "for only $X" é padrão fortíssimo de ticket final.
     const CTA_HINTS = ["today", "now", "your price", "you pay", "total", "checkout",
-                       "order", "buy now", "claim", "yes,", "add to my order", "preço hoje"];
+                       "order", "buy now", "claim", "yes,", "add to my order", "preço hoje",
+                       "for just", "for only", "just $", "only $"];
 
     const isStruck = (el) => {
         for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
@@ -746,21 +752,29 @@ EXTRACT_PRICES_JS = r"""
             if (!isRenderable(parent)) continue;  // pula display:none, script, style
 
             const struck = isStruck(parent);
-            // Contexto de 80 chars ao redor do match
-            const start = Math.max(0, m.index - 80);
-            const end = Math.min(text.length, m.index + m[0].length + 80);
-            const ctx = text.slice(start, end).toLowerCase();
-            // Subir até 2 níveis no DOM pra pegar texto vizinho
-            let neighborText = "";
-            let cur = parent;
-            for (let i = 0; i < 2 && cur; i++) {
-                neighborText += " " + (cur.innerText || "").slice(0, 400).toLowerCase();
-                cur = cur.parentElement;
+            // CONTEXTO LOCAL APERTADO (30 chars antes do preço): rotulo imediato
+            // tem prioridade. Resolve casos como "Save $1920" (ancora) vs
+            // "for just $228" (CTA) no mesmo bloco.
+            const tightStart = Math.max(0, m.index - 30);
+            const tightCtx = text.slice(tightStart, m.index).toLowerCase();
+            let hasAnchorHint = ANCHOR_HINTS.some(h => tightCtx.endsWith(h) || tightCtx.endsWith(h + " "));
+            let hasCtaHint = CTA_HINTS.some(h => tightCtx.endsWith(h) || tightCtx.endsWith(h + " "));
+            // Fallback: contexto AMPLO (80 chars + 2 niveis de pais) só quando
+            // o rotulo imediato não disse nada.
+            if (!hasAnchorHint && !hasCtaHint) {
+                const start = Math.max(0, m.index - 80);
+                const end = Math.min(text.length, m.index + m[0].length + 80);
+                const ctx = text.slice(start, end).toLowerCase();
+                let neighborText = "";
+                let cur = parent;
+                for (let i = 0; i < 2 && cur; i++) {
+                    neighborText += " " + (cur.innerText || "").slice(0, 400).toLowerCase();
+                    cur = cur.parentElement;
+                }
+                const combined = ctx + " " + neighborText;
+                hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
+                hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
             }
-            const combined = ctx + " " + neighborText;
-
-            const hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
-            const hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
 
             results.push({
                 value: value,
@@ -1394,10 +1408,12 @@ POPUP_SCOPED_EXTRACT_JS = r"""
         const CTA_HINTS = ['today', 'now', 'your price', 'you pay', 'total',
                             'checkout', 'order', 'buy now', 'claim',
                             'yes,', 'add to my order', 'preço hoje',
-                            'get my', 'just $', 'just now'];
+                            'get my', 'just $', 'just now',
+                            'for just', 'for only', 'only $'];
         const ANCHOR_HINTS = ['was', 'were', 'regularly', 'regular price',
                                'normally', 'originally', 'retail', 'list price',
-                               'preço original', 'valor original', 'antes', 'de:'];
+                               'preço original', 'valor original', 'antes', 'de:',
+                               'save', 'you save', 'economiza', 'save $'];
 
         // Walk text nodes — para cada preço encontrado, determina se está em
         // contexto CTA, âncora ou neutro. Mesma lógica do extrator principal.
@@ -1445,19 +1461,29 @@ POPUP_SCOPED_EXTRACT_JS = r"""
                 if (!parent) continue;
                 if (!isRenderable(parent)) continue;  // ignora script/style/display:none
                 const struck = isStruck(parent);
-                // Contexto: 80 chars ao redor + texto dos pais até 2 níveis
-                const start = Math.max(0, mm.index - 80);
-                const end = Math.min(text.length, mm.index + mm[0].length + 80);
-                const ctx = text.slice(start, end).toLowerCase();
-                let neighborText = '';
-                let cur = parent;
-                for (let i = 0; i < 2 && cur; i++) {
-                    neighborText += ' ' + (cur.innerText || '').slice(0, 400).toLowerCase();
-                    cur = cur.parentElement;
+                // CONTEXTO LOCAL APERTADO (30 chars antes do preço): decide rotulo
+                // imediato — "save $X" → âncora; "for just $X" → CTA. Resolve
+                // conflitos quando o popup tem múltiplos preços com rótulos
+                // distintos próximos.
+                const tightStart = Math.max(0, mm.index - 30);
+                const tightCtx = text.slice(tightStart, mm.index).toLowerCase();
+                let hasAnchorHint = ANCHOR_HINTS.some(h => tightCtx.endsWith(h) || tightCtx.endsWith(h + ' '));
+                let hasCtaHint = CTA_HINTS.some(h => tightCtx.endsWith(h) || tightCtx.endsWith(h + ' '));
+                // CONTEXTO AMPLO (fallback): só usa se nada local bateu.
+                if (!hasAnchorHint && !hasCtaHint) {
+                    const start = Math.max(0, mm.index - 80);
+                    const end = Math.min(text.length, mm.index + mm[0].length + 80);
+                    const ctx = text.slice(start, end).toLowerCase();
+                    let neighborText = '';
+                    let cur = parent;
+                    for (let i = 0; i < 2 && cur; i++) {
+                        neighborText += ' ' + (cur.innerText || '').slice(0, 400).toLowerCase();
+                        cur = cur.parentElement;
+                    }
+                    const combined = ctx + ' ' + neighborText;
+                    hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
+                    hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
                 }
-                const combined = ctx + ' ' + neighborText;
-                const hasAnchorHint = ANCHOR_HINTS.some(h => combined.includes(h));
-                const hasCtaHint = CTA_HINTS.some(h => combined.includes(h));
                 all.push({
                     value: v, struck: struck,
                     anchor_hint: hasAnchorHint,
@@ -1516,6 +1542,25 @@ REVEAL_ONE_POPUP_JS = r"""
     if (!el) return null;
     if (!el.dataset.fnOrigStyle) el.dataset.fnOrigStyle = el.getAttribute('style') || '';
     el.style.cssText += '; display: block !important; visibility: visible !important; opacity: 1 !important;';
+    // Reveal RECURSIVO: alguns popups (ex: gamificação GHY) escondem a oferta
+    // real (ex: "12 bottles $228") por trás de animações CSS — só ficam
+    // visíveis após o usuário "raspar a carta". Forçando display em todos os
+    // descendentes, conseguimos extrair o preço do downsell de qualquer jeito.
+    el.querySelectorAll('*').forEach(child => {
+        // Não mexer em <script>/<style>/<noscript> (não muda nada visual e
+        // ainda atrapalha o filtro isRenderable depois)
+        const tag = child.tagName.toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'noscript') return;
+        try {
+            const cs = window.getComputedStyle(child);
+            if (cs.display === 'none' || cs.visibility === 'hidden') {
+                if (!child.dataset.fnOrigStyle) {
+                    child.dataset.fnOrigStyle = child.getAttribute('style') || '';
+                }
+                child.style.cssText += '; display: block !important; visibility: visible !important; opacity: 1 !important;';
+            }
+        } catch (e) {}
+    });
     if (!el.dataset.fnAnalyzerKey) el.dataset.fnAnalyzerKey = `pop-${targetClass}`;
     return el.dataset.fnAnalyzerKey;
 }
@@ -1846,11 +1891,32 @@ def detect_intra_page_downsells(page) -> list[dict]:
 
         prices_raw = content.get("prices_raw") or []
         text_excerpt_sub = content.get("text_excerpt") or ""
-        advertised, anchor_values = _pick_price(
-            prices_raw, prefer_max=False, text_excerpt=text_excerpt_sub
-        )
         accept_url, decline_url = _extract_buttons_links(
             content.get("buttons") or [], page_url
+        )
+
+        # Heurística de preço do downsell:
+        # - Se o popup tem accept_url BuyGoods (oferta real, ex: DW1 12 bottles)
+        #   E o texto sugere pacote ("X bottles", "for just $X"), usa MAX
+        #   (preço total agregado, ex: $228 e não $19/bottle).
+        # - Senão, MIN (caso raspadinha sem oferta clara).
+        text_lower = text_excerpt_sub.lower()
+        is_package_offer = (
+            accept_url is not None
+            and ("buygoods.com/secure/upsell" in accept_url.lower())
+            and any(
+                pat in text_lower
+                for pat in (
+                    "bottles for", "bottle for", "frascos por", "frasco por",
+                    "for just $", "for only $",
+                    "units for", "pack for", "kits for",
+                )
+            )
+        )
+        advertised, anchor_values = _pick_price(
+            prices_raw,
+            prefer_max=is_package_offer,
+            text_excerpt=text_excerpt_sub,
         )
         order_bumps = _extract_order_bumps(page, key)
         bump_total = sum(
