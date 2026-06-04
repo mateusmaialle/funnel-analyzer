@@ -710,6 +710,24 @@ EXTRACT_PRICES_JS = r"""
         return false;
     };
 
+    // Filtra text nodes em <script>/<style>/<noscript> e em elementos com
+    // display:none / visibility:hidden. Sem esse filtro, EXTRACT_PRICES_JS
+    // pegava preços de strings JS internas do Elementor e de containers
+    // `esconder*` que ainda não tinham sido revelados pela VTurb — quebrando
+    // a detecção de página VSL pura (real_advertised vinha como o preço do
+    // popup invisível, não null).
+    const isRenderable = (el) => {
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            const tag = cur.tagName.toLowerCase();
+            if (tag === "script" || tag === "style" || tag === "noscript") return false;
+            try {
+                const cs = window.getComputedStyle(cur);
+                if (cs.display === "none" || cs.visibility === "hidden") return false;
+            } catch (e) {}
+        }
+        return true;
+    };
+
     const results = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let node;
@@ -725,6 +743,7 @@ EXTRACT_PRICES_JS = r"""
 
             const parent = node.parentElement;
             if (!parent) continue;
+            if (!isRenderable(parent)) continue;  // pula display:none, script, style
 
             const struck = isStruck(parent);
             // Contexto de 80 chars ao redor do match
