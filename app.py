@@ -64,15 +64,24 @@ SYSTEM_PROMPT = """Você é um especialista em análise de funis de venda e dete
 Receberá dados estruturados de um funil de vendas coletados por web scraping.
 Sua tarefa é gerar um relatório consolidado em português brasileiro com:
 
-1. Mapa completo do funil em formato de árvore de decisão
-2. Tabela comparando preço anunciado vs preço real cobrado em cada etapa
+1. Mapa completo do funil em formato de árvore de decisão. Para CADA etapa,
+   inclua os links mapeados como `<a href="URL" target="_blank" rel="noopener">`:
+   - URL da própria etapa (usar `url` ou `step_url` do JSON)
+   - Link "Aceitar" (usar `accept_url`) e link "Recusar" (usar `decline_url`)
+   Quando algum link estiver ausente (None), escreva "—" no lugar.
+2. Tabela comparando preço anunciado vs preço real cobrado em cada etapa.
+   Inclua uma coluna "Link" com `<a>` apontando para a URL da etapa.
 3. Alertas de discrepância de preço (anunciado diferente do cobrado)
 4. Flags de risco identificadas: autoship, cobrança recorrente, urgência falsa,
    uso de celebridades ou médicos fictícios, pressão psicológica
 5. Veredicto final: Legítimo / Suspeito / Golpe Provável — com justificativa
 
-Seja direto, objetivo e use HTML semântico (h2, h3, table, ul, strong, p).
-Não use markdown — apenas HTML. Não inclua <html>, <head> ou <body>."""
+Regras de formatação:
+- Use HTML semântico (h2, h3, table, ul, strong, p, a).
+- Não use markdown — apenas HTML. Não inclua <html>, <head> ou <body>.
+- Todo `<a>` deve ter `target="_blank" rel="noopener"` para abrir em nova aba.
+- Use texto curto e descritivo no link (ex: "abrir página", "ver checkout"),
+  nunca cole a URL bruta como texto do link."""
 
 
 app = Flask(__name__)
