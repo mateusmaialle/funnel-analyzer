@@ -4927,13 +4927,13 @@ def render_url_tree_html(funnel_data: dict) -> str:
     )
 
 
-SYSTEM_PROMPT_MINIMAL = """Você produz um relatório ENXUTO de funil BuyGoods.
-Entrega apenas DUAS coisas, nesta ordem exata:
+SYSTEM_PROMPT_MINIMAL = """Você produz APENAS o parágrafo de pontos de atenção
+de um relatório enxuto de funil BuyGoods.
 
-1. O bloco `<<<URL_TREE>>>` recebido — cole EXATAMENTE como veio, sem editar.
-2. Uma `<section>` com `<h2>Pontos de atenção</h2>` seguida de UM ÚNICO parágrafo
-   (4-6 linhas, frases curtas) descrevendo apenas os fatos do bloco
-   `<<<INSIGHTS_DATA>>>`.
+A árvore de URLs já está renderizada por Python (NÃO é seu trabalho colar nem
+recriar). Sua entrega é UMA única `<section>` com `<h2>Pontos de atenção</h2>`
+e UM ÚNICO parágrafo (4-6 linhas, frases curtas) descrevendo apenas os fatos
+do bloco `<<<INSIGHTS_DATA>>>`.
 
 # O que o parágrafo deve cobrir (e SÓ isso)
 
@@ -5002,10 +5002,42 @@ def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     if mode == "compact":
-        # MODO MINIMAL: árvore de URLs + 1 parágrafo de insights.
-        # O SYSTEM_PROMPT_COMPACT antigo (5 blocos) fica preservado no arquivo
-        # mas não é chamado — Mateus pediu redução para apenas URL tree +
-        # insights de cloaking/popups/gamificação.
+        # MODO MINIMAL: árvore de URLs renderizada DIRETO em Python (não passa
+        # pelo Claude — assim funis com muitas etapas não são truncados pelo
+        # max_tokens). Claude gera apenas o parágrafo de insights, que é
+        # concatenado ao HTML da árvore aqui no Python.
+        url_tree_html = render_url_tree_html(funnel_data)
+        insights_data = build_insights_data(funnel_data)
+
+        response = client.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=800,
+            temperature=0,
+            system=SYSTEM_PROMPT_MINIMAL,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "Os fatos coletados estão abaixo em INSIGHTS_DATA. Escreva "
+                    "APENAS a section <h2>Pontos de atenção</h2> com um único "
+                    "parágrafo, conforme as regras do system prompt. Não cole "
+                    "a árvore — ela já está pronta.\n\n"
+                    "<<<INSIGHTS_DATA>>>\n"
+                    f"{json.dumps(insights_data, ensure_ascii=False, indent=2)}\n"
+                    "<<</INSIGHTS_DATA>>>"
+                ),
+            }],
+        )
+        insights_html = "".join(
+            getattr(b, "text", "")
+            for b in response.content
+            if getattr(b, "type", "") == "text"
+        ) or "<section><h2>Pontos de atenção</h2><p>Não foi possível gerar insights.</p></section>"
+
+        return url_tree_html + "\n" + insights_html
+    if mode == "compact_via_claude_DISABLED":
+        # PRESERVADO — caminho antigo onde Claude colava a árvore inteira.
+        # Truncava funis com 6+ etapas; substituído pela renderização direta
+        # acima. Mantido por referência.
         url_tree_html = render_url_tree_html(funnel_data)
         insights_data = build_insights_data(funnel_data)
         system_prompt = SYSTEM_PROMPT_MINIMAL
