@@ -1546,19 +1546,30 @@ def collect_legal_links(page) -> dict:
 
 
 def collect_buygoods_links(page) -> dict[str, str | None]:
-    """Retorna os destinos de Aceitar e Recusar da página de upsell/downsell."""
-    accept_url, decline_url = None, None
+    """Retorna os destinos de Aceitar e Recusar da página de upsell/downsell.
+
+    Quando há múltiplos candidatos a "decline" (caso comum: anchor que abre
+    um modal/popup de retenção + anchor real que navega pra próxima etapa),
+    preferimos o que tem URL real e externa. Anchors com `href` vazio ou que
+    resolvem para a própria página são gatilhos de modal/popup, não navegação.
+    """
+    accept_url = None
+    decline_candidates: list[str] = []
     try:
         anchors = page.eval_on_selector_all(
             "a[href], button[onclick]",
             """els => els.map(el => ({
                 href: el.getAttribute('href') || '',
                 onclick: el.getAttribute('onclick') || '',
-                text: (el.innerText || '').trim().slice(0, 120)
+                text: (el.innerText || '').trim().slice(0, 120),
+                data_modal: el.getAttribute('data-modal') || '',
+                data_toggle: el.getAttribute('data-toggle') || '',
             }))"""
         )
     except Exception:
         anchors = []
+
+    page_url = page.url
 
     for el in anchors:
         href = el.get("href") or ""
@@ -1572,9 +1583,26 @@ def collect_buygoods_links(page) -> dict[str, str | None]:
         is_decline_text = any(t in text for t in ("no thanks", "no, thanks", "decline", "skip",
                                                     "não", "nao quero", "no thank you"))
         if is_accept_url or (is_accept_text and not accept_url):
-            accept_url = accept_url or urljoin(page.url, href)
-        elif is_decline_text and not decline_url:
-            decline_url = urljoin(page.url, href)
+            accept_url = accept_url or urljoin(page_url, href)
+        elif is_decline_text:
+            # Anchor é gatilho de modal (data-modal/data-toggle ou href vazio)?
+            # Esses NÃO são navegação real — são triggers de popup de retenção.
+            # Coletamos como candidato mas baixa prioridade.
+            is_modal_trigger = bool(
+                el.get("data_modal") or el.get("data_toggle")
+            ) or not href.strip()
+            resolved = urljoin(page_url, href) if href else page_url
+            # Se resolve pra própria página, também é trigger interno.
+            if resolved == page_url or is_modal_trigger:
+                decline_candidates.append(("trigger", resolved))
+            else:
+                decline_candidates.append(("real", resolved))
+
+    # Prioridade: navegação real > trigger. Mantém ordem de aparição dentro
+    # de cada grupo.
+    real = [u for kind, u in decline_candidates if kind == "real"]
+    triggers = [u for kind, u in decline_candidates if kind == "trigger"]
+    decline_url = (real or triggers or [None])[0]
 
     return {"accept": accept_url, "decline": decline_url}
 
@@ -1855,8 +1883,15 @@ INVENTORY_ESCONDER_CLASSES_JS = r"""
 
 
 def _extract_buttons_links(buttons: list, page_url: str) -> tuple[str | None, str | None]:
-    """Decide accept_url e decline_url a partir da lista de botões coletados."""
-    accept_url, decline_url = None, None
+    """Decide accept_url e decline_url a partir da lista de botões coletados.
+
+    Quando há múltiplas anchors de decline (caso comum: um trigger de modal
+    com `href=""` ou self-link + uma anchor real apontando pra próxima etapa),
+    prioriza a que tem href real e diferente da própria página.
+    """
+    accept_url = None
+    decline_real: list[str] = []
+    decline_triggers: list[str] = []
     for b in buttons or []:
         href = b.get("href") or ""
         text = (b.get("text") or "").lower()
@@ -1871,8 +1906,17 @@ def _extract_buttons_links(buttons: list, page_url: str) -> tuple[str | None, st
         ))
         if (is_accept_url or is_accept_text) and not accept_url:
             accept_url = urljoin(page_url, href) if href else None
-        elif is_decline_text and not decline_url and href:
-            decline_url = urljoin(page_url, href)
+        elif is_decline_text:
+            if not href.strip():
+                # href vazio — gatilho JS, sem navegação real.
+                decline_triggers.append(page_url)
+                continue
+            resolved = urljoin(page_url, href)
+            if resolved == page_url:
+                decline_triggers.append(resolved)
+            else:
+                decline_real.append(resolved)
+    decline_url = (decline_real or decline_triggers or [None])[0]
     return accept_url, decline_url
 
 
@@ -2834,12 +2878,28 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
             current_url = next_url
             step_index = 1
             visited: set[str] = set()
+            prev_canonical: str | None = None
+
+            def _canonical(url: str) -> str:
+                """URL sem query/fragment para detectar 'mesma página' entre etapas."""
+                try:
+                    p = urlparse(url)
+                    return f"{p.scheme}://{p.netloc}{p.path}".rstrip("/")
+                except Exception:
+                    return url
 
             while current_url and step_index <= MAX_FUNNEL_STEPS:
-                if current_url in visited:
-                    status(f"Loop detectado em {current_url}, encerrando.")
+                canonical = _canonical(current_url)
+                if canonical in visited:
+                    status(f"Loop detectado em {canonical}, encerrando.")
                     break
-                visited.add(current_url)
+                visited.add(canonical)
+
+                # Detecta etapa "interna" — mesma página da etapa anterior
+                # (downsells encadeados que reaproveitam a URL via modal/popup).
+                same_page_as_previous = (
+                    prev_canonical is not None and canonical == prev_canonical
+                )
 
                 label = f"Etapa {step_index}"
                 status(f"Analisando {label} — {urlparse(current_url).netloc}")
@@ -2848,6 +2908,8 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                 # popups de downsell e qualquer conteúdo gated pelo cloaker.
                 step_url = with_buyer_params(current_url, buyer_params)
                 step = scrape_step(context, step_url, label, page_url=current_url)
+                step["same_page_as_previous"] = same_page_as_previous
+                prev_canonical = canonical
 
                 # Onda 5: feedback de popups detectados
                 sub_steps = step.get("sub_steps") or []
@@ -4752,6 +4814,16 @@ def render_url_tree_html(funnel_data: dict) -> str:
         badge = _render_type_badge(step_types[i])
         title = _esc(step.get("title") or "")
         step_label = _esc(step.get("step") or "")
+        same_page_tag = ""
+        if step.get("same_page_as_previous"):
+            same_page_tag = (
+                '<span style="display:inline-block;background:#fef3c7;'
+                'color:#92400e;font-size:0.7rem;font-weight:600;'
+                'padding:0.1rem 0.45rem;border-radius:3px;margin-left:0.5rem;'
+                'vertical-align:middle" '
+                'title="Etapa segue na mesma URL — provavelmente downsell em popup/modal">'
+                '⤴ mesmo URL da etapa anterior</span>'
+            )
 
         def _url_row(label: str, url: str | None) -> str:
             if not url:
@@ -4837,6 +4909,7 @@ def render_url_tree_html(funnel_data: dict) -> str:
             f'border:1px solid #e5e7eb;border-radius:6px;list-style:none">'
             f'<div style="margin-bottom:0.3rem">{badge}'
             f'<strong>{step_label}{" — " + title if title else ""}</strong>'
+            f'{same_page_tag}'
             f'</div>'
             f'{url_lines}'
             f'{params_html}'
