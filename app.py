@@ -4546,7 +4546,12 @@ def render_codenames_bumps_html(funnel_data: dict) -> str:
 
 
 def render_compact_blocks(funnel_data: dict) -> dict:
-    """Versão enxuta dos blocos factuais para o modo 'mapeamento'."""
+    """Versão enxuta dos blocos factuais para o modo 'mapeamento'.
+
+    PRESERVADO mas não chamado por `generate_report` no fluxo atual — o modo
+    "compact" passou a usar `render_url_tree_html` + `build_insights_data`.
+    Mantido para reativação futura via SYSTEM_PROMPT_COMPACT.
+    """
     return {
         "validation_html": render_validation_html(funnel_data),
         "map_compact_html": render_funnel_map_compact_html(funnel_data),
@@ -4554,6 +4559,339 @@ def render_compact_blocks(funnel_data: dict) -> dict:
         "cloaking_simple_html": render_cloaking_simple_html(funnel_data),
         "codenames_bumps_html": render_codenames_bumps_html(funnel_data),
     }
+
+
+# ---------------------------------------------------------------------------
+# Modo MINIMAL — árvore de URLs + 1 parágrafo de insights
+# ---------------------------------------------------------------------------
+
+def _sub_step_is_real_downsell(sub: dict, parent_codename: str | None) -> bool:
+    """Sub-popup vira sub-galho da árvore só se tem accept_url BuyGoods com
+    codename DIFERENTE do pai. Caso contrário (gamificação decorativa, ou popup
+    que aceita o mesmo produto), vira flag 'investigar' no card pai.
+    """
+    accept = (sub.get("accept_url") or "").lower()
+    if "buygoods.com/secure/upsell" not in accept:
+        return False
+    sub_cn = (sub.get("codename") or "").strip()
+    if not sub_cn:
+        return False
+    if parent_codename and sub_cn == parent_codename:
+        return False
+    return True
+
+
+def build_insights_data(funnel_data: dict) -> dict:
+    """Coleta sinais factuais para o parágrafo de insights do Claude.
+
+    Foca em 3 categorias (cloaking, popups, gamificação) — sem preço, sem
+    codename normalizado, sem veredito. Cada item vira fato citável.
+    """
+    cloaking: list[dict] = []
+    popups: list[dict] = []
+    gamification: list[dict] = []
+
+    for step in funnel_data.get("steps") or []:
+        step_label = step.get("step") or "?"
+
+        # Cloaking — usa cloaking_probe (sim/não + evidência sucinta)
+        cp = step.get("cloaking_probe") or {}
+        if cp.get("is_cloaking_likely"):
+            ev = cp.get("evidence") or {}
+            evidence_bits = []
+            if ev.get("vturb_players_only_in_buyer"):
+                evidence_bits.append(
+                    f"player VTurb só aparece para comprador "
+                    f"({', '.join(ev['vturb_players_only_in_buyer'][:2])})"
+                )
+            if ev.get("copy_classes_in_buyer"):
+                evidence_bits.append(
+                    f"classes copy-* só no comprador "
+                    f"({', '.join(ev['copy_classes_in_buyer'][:3])})"
+                )
+            delta = ev.get("html_delta_pct") or 0
+            if delta and delta > 10:
+                evidence_bits.append(f"HTML difere {delta:.0f}% entre versões")
+            cloaking.append({
+                "step": step_label,
+                "evidence": "; ".join(evidence_bits) or "diferenças entre visitas detectadas",
+            })
+
+        # Popups — separados em downsell real (vira sub-galho) vs investigar
+        parent_cn = step.get("product_codename")
+        sub_steps = step.get("sub_steps") or []
+        for sub in sub_steps:
+            if sub.get("error"):
+                continue
+            kind = sub.get("kind") or ""
+            popup_n = sub.get("popup_number")
+            has_real = _sub_step_is_real_downsell(sub, parent_cn)
+            if has_real:
+                popups.append({
+                    "step": step_label,
+                    "popup_n": popup_n,
+                    "kind": "downsell_real",
+                    "has_buygoods_accept": True,
+                })
+            else:
+                # Popup detectado mas sem oferta BuyGoods nova → investigar
+                popups.append({
+                    "step": step_label,
+                    "popup_n": popup_n,
+                    "kind": "investigar",
+                    "has_buygoods_accept": False,
+                    "kind_keyword": sub.get("kind_keyword"),
+                    "trigger_text": (sub.get("trigger_text") or "")[:80],
+                })
+            # Sinal de gamificação a partir do sub_step
+            if kind == "gamification" or sub.get("kind_keyword"):
+                gamification.append({
+                    "step": step_label,
+                    "evidence": (
+                        f"popup #{popup_n}: keyword '{sub.get('kind_keyword') or kind}'"
+                    ),
+                })
+
+        # Gamificação a partir dos sinais DOM passivos da página.
+        # Filtros anti-falso-positivo: o seletor JS `[class*='spin']` casa
+        # com `spinner-border`, `vt-loading-android-spinner` (loading do
+        # VTurb), etc. Aqui no builder excluímos classes claramente de
+        # loading/UI. E predetermined_win_text sozinho é fraco (testimonials
+        # têm "WINNER") — só consideramos se vier acompanhado de canvas ou
+        # classe de scratch/wheel/prize/raspadinha real.
+        dom = step.get("dom_signals") or {}
+        gamif = dom.get("gamification") or {}
+        gcls_raw = gamif.get("gamified_classes") or []
+        gcls_clean = [
+            c for c in gcls_raw
+            if not re.search(r"\b(spinner|loading|vt-loading)\b", c, re.I)
+        ]
+        # Sinal "forte" = canvas presente OU classe real (scratch/wheel/prize/raspadinha)
+        has_real_class = any(
+            re.search(r"\b(scratch|wheel|prize|raspadinha)\w*\b", c, re.I)
+            for c in gcls_clean
+        )
+        has_real_signal = bool(gamif.get("canvas_count")) or has_real_class
+        if has_real_signal:
+            evidence_bits = []
+            if gamif.get("canvas_count"):
+                evidence_bits.append(f"{gamif['canvas_count']} elemento(s) canvas")
+            if gcls_clean:
+                evidence_bits.append(
+                    f"classes gamificadas ({', '.join(gcls_clean[:2])})"
+                )
+            if gamif.get("predetermined_win_text"):
+                evidence_bits.append("texto de vitória pré-determinada")
+            gamification.append({
+                "step": step_label,
+                "evidence": "; ".join(evidence_bits),
+            })
+
+    return {
+        "cloaking": cloaking,
+        "popups": popups,
+        "gamification": gamification,
+    }
+
+
+def render_url_tree_html(funnel_data: dict) -> str:
+    """Renderiza a árvore enxuta de URLs por etapa.
+
+    Por etapa principal mostra:
+      - Badge colorido por tipo ([CHECKOUT]/[UPSELL N]/[DOWNSELL]/[THANK YOU])
+      - URL limpa (revisor / canonical)
+      - URL comprador real (com item/order_id_global/flag_frontend)
+      - Accept URL (próximo nó do funil)
+      - Parâmetros buyer listados
+      - Flag ⚠ "investigar" quando há popup interno sem nova URL
+      - Seta ↓ entre etapas principais
+      - Sub-galhos ⤷ para downsells reais (popup com accept_url BuyGoods novo)
+    """
+    steps = funnel_data.get("steps") or []
+    if not steps:
+        return "<h2>Árvore do funil</h2><p>Nenhuma etapa mapeada.</p>"
+
+    step_types = _classify_steps_positional(steps)
+    total = len(steps)
+    items: list[str] = []
+
+    for i, step in enumerate(steps):
+        urls = _step_effective_urls(step)
+        cp = step.get("cloaking_probe") or {}
+        buyer_url = cp.get("buyer_url") or urls.get("primary")
+        clean_url = cp.get("clean_url") or urls.get("alternate") or step.get("page_url")
+        # Se não houve cloaking_probe, primary já é a URL única; clean fica igual.
+        if not buyer_url:
+            buyer_url = step.get("page_url")
+        accept_url = step.get("accept_url")
+
+        # Parâmetros buyer — extraídos da própria buyer_url pra ficar honesto
+        # sobre o que o sistema realmente injetou.
+        param_bits: list[str] = []
+        try:
+            qs = parse_qs(urlparse(buyer_url or "").query)
+            for key in ("item", "order_id_global", "flag_frontend",
+                        "product_codename", "aff_id", "account_id"):
+                if key in qs and qs[key]:
+                    param_bits.append(f"<code>{_esc(key)}={_esc(qs[key][0])}</code>")
+        except Exception:
+            pass
+
+        # Sub-galhos: separar downsells reais de popups "investigar"
+        parent_cn = step.get("product_codename")
+        real_downsells: list[dict] = []
+        investigate_popups: list[dict] = []
+        for sub in step.get("sub_steps") or []:
+            if sub.get("error"):
+                continue
+            if _sub_step_is_real_downsell(sub, parent_cn):
+                real_downsells.append(sub)
+            else:
+                investigate_popups.append(sub)
+
+        badge = _render_type_badge(step_types[i])
+        title = _esc(step.get("title") or "")
+        step_label = _esc(step.get("step") or "")
+
+        def _url_row(label: str, url: str | None) -> str:
+            if not url:
+                return ""
+            return (
+                f'<div style="margin:0.2rem 0;font-size:0.92rem">'
+                f'<span style="color:#6b7280;font-weight:600;display:inline-block;'
+                f'min-width:9rem">{label}</span>'
+                f'{_link(url)}'
+                f'</div>'
+            )
+
+        url_lines = (
+            _url_row("URL limpa:", clean_url)
+            + _url_row("URL comprador:", buyer_url)
+            + _url_row("Accept (próx):", accept_url)
+        )
+
+        params_html = ""
+        if param_bits:
+            params_html = (
+                f'<div style="margin:0.3rem 0;font-size:0.85rem;color:#6b7280">'
+                f'Parâmetros injetados: {" ".join(param_bits)}'
+                f'</div>'
+            )
+
+        investigate_html = ""
+        if investigate_popups:
+            details = []
+            for p in investigate_popups[:3]:
+                pn = p.get("popup_number")
+                kw = p.get("kind_keyword") or p.get("kind") or ""
+                tt = (p.get("trigger_text") or "").strip()
+                bit = f"popup #{pn}"
+                if kw:
+                    bit += f" ({_esc(kw)})"
+                if tt:
+                    bit += f" — gatilho: \"{_esc(tt[:50])}\""
+                details.append(bit)
+            investigate_html = (
+                f'<div style="margin:0.4rem 0 0.2rem;padding:0.4rem 0.6rem;'
+                f'background:#fef3c7;border-left:3px solid #f59e0b;'
+                f'font-size:0.85rem;color:#92400e">'
+                f'⚠ <strong>Investigar:</strong> popup interno detectado sem URL nova '
+                f'({"; ".join(details)})'
+                f'</div>'
+            )
+
+        # Sub-galhos de downsell real
+        sub_lis: list[str] = []
+        for sub in real_downsells:
+            sub_type = classify_step_type(sub)
+            sub_badge = _render_type_badge(sub_type)
+            sub_accept = sub.get("accept_url") or ""
+            sub_label = _esc(sub.get("step") or f"Popup #{sub.get('popup_number') or '?'}")
+            sub_cn = sub.get("codename") or ""
+            cn_html = f' · <code>{_esc(sub_cn)}</code>' if sub_cn else ""
+            sub_lis.append(
+                f'<li style="margin:0.4rem 0 0.4rem 1.5rem;padding-left:0.5rem;'
+                f'border-left:2px dashed #c084fc">'
+                f'<div><span style="color:#a855f7;font-weight:700;margin-right:0.4rem">⤷</span>'
+                f'{sub_badge}<strong>{sub_label}</strong>{cn_html}</div>'
+                f'<div style="margin-top:0.2rem">'
+                f'<span style="color:#6b7280;font-weight:600;display:inline-block;'
+                f'min-width:9rem">URL comprador:</span>{_link(sub_accept)}'
+                f'</div>'
+                f'</li>'
+            )
+        sub_html = (
+            f'<ul style="list-style:none;padding-left:0;margin:0.3rem 0 0">'
+            f'{"".join(sub_lis)}</ul>'
+            if sub_lis else ""
+        )
+
+        arrow_down = (
+            '<div style="text-align:center;color:#94a3b8;font-size:1.2rem;'
+            'line-height:1;margin:0.5rem 0">↓</div>'
+            if i < total - 1 else ""
+        )
+
+        items.append(
+            f'<li style="margin:0;padding:0.6rem 0.8rem;background:#f9fafb;'
+            f'border:1px solid #e5e7eb;border-radius:6px;list-style:none">'
+            f'<div style="margin-bottom:0.3rem">{badge}'
+            f'<strong>{step_label}{" — " + title if title else ""}</strong>'
+            f'</div>'
+            f'{url_lines}'
+            f'{params_html}'
+            f'{investigate_html}'
+            f'{sub_html}'
+            f'</li>'
+            f'{arrow_down}'
+        )
+
+    return (
+        '<h2>Árvore do funil</h2>'
+        '<ul style="list-style:none;padding-left:0;margin:0">'
+        + "".join(items)
+        + '</ul>'
+    )
+
+
+SYSTEM_PROMPT_MINIMAL = """Você produz um relatório ENXUTO de funil BuyGoods.
+Entrega apenas DUAS coisas, nesta ordem exata:
+
+1. O bloco `<<<URL_TREE>>>` recebido — cole EXATAMENTE como veio, sem editar.
+2. Uma `<section>` com `<h2>Pontos de atenção</h2>` seguida de UM ÚNICO parágrafo
+   (4-6 linhas, frases curtas) descrevendo apenas os fatos do bloco
+   `<<<INSIGHTS_DATA>>>`.
+
+# O que o parágrafo deve cobrir (e SÓ isso)
+
+- **Cloaking**: se há etapas com `is_cloaking_likely=true`, cite quais e a
+  evidência sucinta. Ex: "Cloaking detectado nas Etapas 1 e 2 — player VTurb só
+  aparece para comprador real". Se nenhuma, não mencione.
+- **Popups internos**: cite etapas com sub-galhos de downsell real (têm
+  accept_url BuyGoods nova) E etapas com flag "investigar" (popup detectado
+  sem URL nova). Ex: "Etapa 1 tem 2 downsells encadeados em popup; Etapa 2 tem
+  popup interno sem nova URL — investigar manualmente".
+- **Gamificação**: se há sinais (canvas, classes scratch/spin/wheel/prize,
+  keywords como "special gift"/"raspadinha"), cite a etapa e a evidência. Ex:
+  "Etapa 1 tem indícios de gamificação (2 canvases, classe 'scratchcard')".
+
+# Proibido
+
+- Veredicto Legítimo/Suspeito/Golpe.
+- Recomendações para o time.
+- Citar preços, codenames, kits, order bumps.
+- Comentar dark patterns, network, PII, cookies, scripts.
+- Adjetivos de juízo ("preocupante", "agressivo", "abusivo").
+- Sugerir ações.
+
+# Formato
+
+- HTML puro, sem markdown, sem `<html>/<head>/<body>`.
+- Português brasileiro, registro descritivo neutro.
+- Se TODAS as 3 categorias estiverem vazias, escreva: "Não foram detectados
+  sinais de cloaking, popups internos ou gamificação nas etapas analisadas."
+- O parágrafo deve caber em 4-6 linhas. Sem digressão. Sem repetir o que já
+  está visível na árvore."""
 
 
 def render_factual_blocks(funnel_data: dict) -> dict:
@@ -4591,30 +4929,24 @@ def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
     payload = json.dumps(funnel_data, ensure_ascii=False, indent=2)
 
     if mode == "compact":
-        blocks = render_compact_blocks(funnel_data)
-        system_prompt = SYSTEM_PROMPT_COMPACT
-        max_tokens = 4000
+        # MODO MINIMAL: árvore de URLs + 1 parágrafo de insights.
+        # O SYSTEM_PROMPT_COMPACT antigo (5 blocos) fica preservado no arquivo
+        # mas não é chamado — Mateus pediu redução para apenas URL tree +
+        # insights de cloaking/popups/gamificação.
+        url_tree_html = render_url_tree_html(funnel_data)
+        insights_data = build_insights_data(funnel_data)
+        system_prompt = SYSTEM_PROMPT_MINIMAL
+        max_tokens = 1500
         user_message = (
-            "Os 5 blocos HTML factuais abaixo já foram gerados pelo sistema — cole-os "
-            "EXATAMENTE como vieram nas posições indicadas pelo system prompt. Use o JSON "
-            "cru ao final para o resumo e os parágrafos descritivos curtos.\n\n"
-            "<<<VALIDATION>>>\n"
-            f"{blocks['validation_html']}\n"
-            "<<</VALIDATION>>>\n\n"
-            "<<<MAP_COMPACT>>>\n"
-            f"{blocks['map_compact_html']}\n"
-            "<<</MAP_COMPACT>>>\n\n"
-            "<<<PRICES_COMPACT>>>\n"
-            f"{blocks['prices_compact_html']}\n"
-            "<<</PRICES_COMPACT>>>\n\n"
-            "<<<CLOAKING_SIMPLE>>>\n"
-            f"{blocks['cloaking_simple_html']}\n"
-            "<<</CLOAKING_SIMPLE>>>\n\n"
-            "<<<CODENAMES_BUMPS>>>\n"
-            f"{blocks['codenames_bumps_html']}\n"
-            "<<</CODENAMES_BUMPS>>>\n\n"
-            "JSON cru de toda a coleta (use para o resumo e parágrafos descritivos):\n"
-            f"```json\n{payload}\n```"
+            "O bloco URL_TREE abaixo já foi renderizado pelo sistema — cole-o "
+            "EXATAMENTE como veio. Use INSIGHTS_DATA para escrever o parágrafo "
+            "único de pontos de atenção.\n\n"
+            "<<<URL_TREE>>>\n"
+            f"{url_tree_html}\n"
+            "<<</URL_TREE>>>\n\n"
+            "<<<INSIGHTS_DATA>>>\n"
+            f"{json.dumps(insights_data, ensure_ascii=False, indent=2)}\n"
+            "<<</INSIGHTS_DATA>>>"
         )
     else:
         blocks = render_factual_blocks(funnel_data)

@@ -43,25 +43,18 @@
                 placeholder="https://buygoods.com/secure/checkout.html?account_id=..."
                 class="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
             />
-            <div class="mt-3 grid grid-cols-2 gap-3">
+            <div class="mt-3">
                 <button
-                    id="analyze-compact-btn"
-                    class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
-                    title="Mapeamento documental: estrutura, preços, codenames. Sem julgamento."
+                    id="analyze-btn"
+                    class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
+                    title="Árvore de URLs por etapa (limpa, comprador real, accept) + 1 parágrafo de pontos de atenção."
                 >
-                    Análise enxuta
-                </button>
-                <button
-                    id="analyze-expanded-btn"
-                    class="bg-slate-700 hover:bg-slate-800 text-white font-medium py-2.5 px-4 rounded-md transition disabled:bg-slate-300 disabled:cursor-not-allowed"
-                    title="Análise técnica completa com veredito, recomendações, cloaking, network, dark patterns."
-                >
-                    Análise expandida
+                    Analisar funil
                 </button>
             </div>
             <p class="text-xs text-slate-500 mt-2">
-                <strong>Enxuta:</strong> mapeamento documental rápido (~30s).
-                <strong>Expandida:</strong> análise completa com veredito (~60-90s).
+                Árvore de URLs por etapa (limpa · comprador real · accept) + 1 parágrafo
+                com pontos de atenção (cloaking, popups internos, gamificação).
             </p>
         </section>
 
@@ -89,8 +82,7 @@
 <script>
     const $ = (id) => document.getElementById(id);
     const urlInput = $("url-input");
-    const compactBtn = $("analyze-compact-btn");
-    const expandedBtn = $("analyze-expanded-btn");
+    const analyzeBtn = $("analyze-btn");
     const statusSection = $("status-section");
     const statusLog = $("status-log");
     const errorSection = $("error-section");
@@ -99,10 +91,7 @@
     const reportContent = $("report-content");
     const stepsMeta = $("steps-meta");
 
-    const ORIGINAL_LABELS = {
-        compact: "Análise enxuta",
-        expanded: "Análise expandida",
-    };
+    const ORIGINAL_LABEL = "Analisar funil";
 
     function appendStatus(text) {
         const li = document.createElement("li");
@@ -124,18 +113,12 @@
         reportContent.innerHTML = "";
     }
 
-    function setBtnState(disabled, activeMode) {
-        [compactBtn, expandedBtn].forEach((b) => (b.disabled = disabled));
-        if (disabled && activeMode) {
-            const active = activeMode === "compact" ? compactBtn : expandedBtn;
-            active.textContent = "Analisando...";
-        } else {
-            compactBtn.textContent = ORIGINAL_LABELS.compact;
-            expandedBtn.textContent = ORIGINAL_LABELS.expanded;
-        }
+    function setBtnState(disabled) {
+        analyzeBtn.disabled = disabled;
+        analyzeBtn.textContent = disabled ? "Analisando..." : ORIGINAL_LABEL;
     }
 
-    async function runAnalysis(mode) {
+    async function runAnalysis() {
         const url = urlInput.value.trim();
         if (!url) {
             showError("Cole uma URL antes de analisar.");
@@ -143,17 +126,16 @@
         }
 
         reset();
-        setBtnState(true, mode);
+        setBtnState(true);
         statusSection.classList.remove("hidden");
-        const modeLabel = mode === "compact" ? "enxuta" : "expandida";
-        appendStatus(`Análise ${modeLabel} iniciada. Enviando URL para o servidor...`);
+        appendStatus("Análise iniciada. Enviando URL para o servidor...");
 
         let jobId;
         try {
             const res = await fetch("/analyze", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url, mode }),
+                body: JSON.stringify({ url, mode: "compact" }),
             });
             const data = await res.json();
             if (!res.ok) {
@@ -186,8 +168,7 @@
                 const data = await res.json();
                 if (data.status === "error") throw new Error(data.error);
                 reportContent.innerHTML = data.report_html;
-                stepsMeta.textContent =
-                    `${data.steps_count} etapas mapeadas · modo ${modeLabel}`;
+                stepsMeta.textContent = `${data.steps_count} etapas mapeadas`;
                 reportSection.classList.remove("hidden");
             } catch (err) {
                 showError(err.message);
@@ -202,8 +183,7 @@
         };
     }
 
-    compactBtn.addEventListener("click", () => runAnalysis("compact"));
-    expandedBtn.addEventListener("click", () => runAnalysis("expanded"));
+    analyzeBtn.addEventListener("click", runAnalysis);
 </script>
 </body>
 </html>
