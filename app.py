@@ -643,102 +643,160 @@ def extract_product_family(codename: str | None) -> str | None:
     return match.group(1).upper() if match else None
 
 
+# Mapa de família curta -> nome amigável (extensível conforme novos sellers
+# aparecem). Tudo case-insensitive: chave em UPPER.
+PRODUCT_FAMILY_NAMES: dict[str, str] = {
+    "GHY": "Glyco",
+    "KAR": "Karylief",
+    "XEL": "Xelovita",
+    "LIPO": "LipoFlow",
+    "JYT": "JointYouth",
+    "BHE": "BHever",
+}
+
+
 def parse_product_codename(codename: str | None) -> dict | None:
-    """Extrai (family, n_potes, has_order_bump_variant) do product_codename.
+    """Extrai (family, n_potes, ob) do product_codename. Suporta múltiplos padrões.
 
-    Padrão BuyGoods: <STAGE>_<FAMILY><N>UNITS_AFF[_OB]
-      PP_GHY6UNITS_AFF        -> {family: "GHY", n_potes: 6, ob: False}
-      UP1_GHY12UNITS_AFF_OB   -> {family: "GHY", n_potes: 12, ob: True}
-      DW12_GHY6UNITS_AFF      -> {family: "GHY", n_potes: 6, ob: False}
-      DW3_KITRGHY5UNITS_AFF   -> {family: "KITRGHY", n_potes: 5, ob: False}
+    Padrões reconhecidos:
+      - Elementor BR (GHY, KITRGHY, ...): <STAGE>_<FAMILY><N>UNITS_AFF[_OB]
+          PP_GHY6UNITS_AFF        -> {family: "GHY", n_potes: 6, ob: False}
+          UP1_GHY12UNITS_AFF_OB   -> {family: "GHY", n_potes: 12, ob: True}
+          DW3_KITRGHY5UNITS_AFF   -> {family: "KITRGHY", n_potes: 5, ob: False}
+      - Lowercase curto (Karylief, Xelovita, ...): <family><N><suffix-opcional>
+          kar3u, kar6u, kar9u     -> {family: "KAR", n_potes: 3/6/9, ob: False}
+          xel2u                   -> {family: "XEL", n_potes: 2, ob: False}
+          kar6                    -> {family: "KAR", n_potes: 6, ob: False}
 
-    Retorna None se não conseguir parsear (codename vazio ou padrão fora do esperado).
+    Retorna None se vazio ou não casar nenhum padrão.
     """
     if not codename:
         return None
-    # Remove prefixo de etapa
-    stripped = re.sub(r"^(?:PP|UP\d+|DW\d+)_", "", codename)
-    # `_OB` (order bump variant) pode vir depois OU antes de `_AFF` — remove
-    # qualquer ocorrência em qualquer ordem nos sufixos.
-    has_ob = "_OB" in stripped
+    raw = codename.strip()
+    # Remove prefixo de etapa (PP/UPn/DWn) se presente — pattern Elementor BR.
+    stripped = re.sub(r"^(?:PP|UP\d+|DW\d+)_", "", raw)
+    has_ob = "_OB" in stripped or stripped.endswith("OB")
     stripped = re.sub(r"_OB", "", stripped)
     stripped = re.sub(r"_AFF$", "", stripped)
-    # Tenta match: FAMILY + N + UNITS (com S opcional no final pra UNIT/UNITS)
-    match = re.match(r"^([A-Za-z]+?)(\d+)UNITS?$", stripped)
-    if not match:
-        return None
-    family = match.group(1).upper()
-    try:
-        n_potes = int(match.group(2))
-    except ValueError:
-        return None
-    return {"family": family, "n_potes": n_potes, "ob": has_ob}
+
+    # Padrão 1: <FAMILY><N>UNITS (Elementor BR, all caps)
+    m = re.match(r"^([A-Za-z]+?)(\d+)UNITS?$", stripped)
+    if m:
+        try:
+            return {
+                "family": m.group(1).upper(),
+                "n_potes": int(m.group(2)),
+                "ob": has_ob,
+            }
+        except ValueError:
+            pass
+
+    # Padrão 2: <family><N><suffix opcional 1-2 letras> (kar3u, xel2u, kar6)
+    # Família tem ao menos 2 letras alfa, número tem 1-2 dígitos.
+    m = re.match(r"^([A-Za-z]{2,})(\d{1,2})([A-Za-z]{0,2})$", stripped)
+    if m:
+        try:
+            return {
+                "family": m.group(1).upper(),
+                "n_potes": int(m.group(2)),
+                "ob": has_ob,
+            }
+        except ValueError:
+            pass
+
+    return None
 
 
 def format_product_display(codename: str | None) -> str:
     """Formata 'Nome (N potes)' a partir do codename, com fallback ao próprio codename.
 
-    Usado nas tabelas compactas. Exemplos:
-      PP_GHY6UNITS_AFF        -> "GHY (6 potes)"
-      UP1_GHY12UNITS_AFF_OB   -> "GHY (12 potes, +bump)"
-      DW3_KITRGHY5UNITS_AFF   -> "KITRGHY (5 potes)"
+    Usa PRODUCT_FAMILY_NAMES para mostrar nome amigável quando conhecido.
+    Exemplos:
+      PP_GHY6UNITS_AFF        -> "Glyco (6 potes)"
+      UP1_GHY12UNITS_AFF_OB   -> "Glyco (12 potes, +bump)"
+      kar3u                   -> "Karylief (3 potes)"
+      xel2u                   -> "Xelovita (2 potes)"
       <codename estranho>     -> codename original (fallback)
     """
     parsed = parse_product_codename(codename)
     if not parsed:
         return codename or "—"
+    family_code = parsed["family"]
+    name = PRODUCT_FAMILY_NAMES.get(family_code, family_code)
     suffix = ", +bump" if parsed["ob"] else ""
     n = parsed["n_potes"]
     label_pote = "pote" if n == 1 else "potes"
-    return f"{parsed['family']} ({n} {label_pote}{suffix})"
+    return f"{name} ({n} {label_pote}{suffix})"
 
 
 def classify_step_type(step: dict) -> dict:
-    """Classifica o tipo da etapa pelo prefixo do product_codename.
+    """Classifica o tipo da etapa para badge visual.
 
-    Padrão BuyGoods:
-      PP_   -> checkout (pré-venda, primeira compra)
-      UPN_  -> upsell de etapa N (1, 2, 3...)
-      DWN_  -> downsell em popup (DW1, DW12, DW3, etc.)
+    Cascata de sinais (do mais forte ao mais fraco):
+      1. Sub-etapa (depth/origin=decline_popup): sempre DOWNSELL
+      2. Prefixo Elementor BR no codename: PP_/UPn_/DWn_
+      3. Caminho de URL: buygoods.com/secure/checkout -> CHECKOUT,
+         buygoods.com/secure/upsell -> UPSELL, /thank/ -> THANK YOU
+      4. Título com hint de thank you
+      5. Slug da URL com /upN/, /downN/, /upsellN/ etc.
+      6. Fallback: ETAPA cinza
 
-    Retorna dict com:
-      - kind: "checkout" | "upsell" | "downsell" | "thankyou" | "unknown"
-      - label: rótulo curto para badge ("CHECKOUT", "UPSELL 1", "DOWNSELL", "THANK YOU")
-      - color: cor hex para o badge
-
-    Para sub-etapas (popups), sempre kind="downsell" (já é a categoria).
-    Para etapas sem product_codename, infere pelo título (thank you) ou marca unknown.
+    Retorna {kind, label, color}.
     """
     cn = (step.get("product_codename") or "").upper()
     title = (step.get("title") or "").lower()
+    page_url = (step.get("page_url") or "").lower()
+    step_label = (step.get("step") or "").lower()
 
-    # Sub-etapas (popups) sempre são downsell por construção da Onda 5
+    # 1. Sub-etapas (popups) sempre são downsell por construção da Onda 5
     if step.get("depth") is not None or step.get("origin") == "decline_popup":
         return {"kind": "downsell", "label": "DOWNSELL", "color": "#a855f7"}
 
-    # PP = checkout
+    # 2a. Codename Elementor BR: PP_ = checkout
     if cn.startswith("PP_"):
         return {"kind": "checkout", "label": "CHECKOUT", "color": "#2563eb"}
 
-    # UP<N> = upsell N
-    match = re.match(r"^UP(\d+)_", cn)
-    if match:
-        n = match.group(1)
-        return {"kind": "upsell", "label": f"UPSELL {n}", "color": "#059669"}
+    # 2b. UP<N>_ = upsell N
+    m = re.match(r"^UP(\d+)_", cn)
+    if m:
+        return {"kind": "upsell", "label": f"UPSELL {m.group(1)}", "color": "#059669"}
 
-    # DW<N> = downsell N (raro como etapa principal — geralmente sub-step)
-    match = re.match(r"^DW(\d+)_", cn)
-    if match:
-        n = match.group(1)
-        return {"kind": "downsell", "label": f"DOWNSELL {n}", "color": "#a855f7"}
+    # 2c. DW<N>_ = downsell N (raro como etapa principal)
+    m = re.match(r"^DW(\d+)_", cn)
+    if m:
+        return {"kind": "downsell", "label": f"DOWNSELL {m.group(1)}", "color": "#a855f7"}
 
-    # Sem codename: tenta heurística pelo título
+    # 3a. URL é o próprio checkout BuyGoods (qualquer seller)
+    if "buygoods.com/secure/checkout" in page_url:
+        return {"kind": "checkout", "label": "CHECKOUT", "color": "#2563eb"}
+
+    # 3b. URL é página de upsell BuyGoods
+    if "buygoods.com/secure/upsell" in page_url:
+        return {"kind": "upsell", "label": "UPSELL", "color": "#059669"}
+
+    # 3c. URL com /thank/, /thankyou/, /obrigado/
+    if re.search(r"/(thank|thankyou|obrigado|confirmation)/?", page_url):
+        return {"kind": "thankyou", "label": "THANK YOU", "color": "#6b7280"}
+
+    # 4. Título com hint de thank you
     thankyou_hints = (
         "thank you", "obrigado", "your order is confirmed",
         "order confirmation", "pedido confirmado",
     )
     if any(h in title for h in thankyou_hints):
         return {"kind": "thankyou", "label": "THANK YOU", "color": "#6b7280"}
+
+    # 5. Slug da URL: /up1/, /upsell1/, /buy-up1/, /down1/
+    m = re.search(r"/(?:buy-)?up(?:sell)?-?(\d+)/?", page_url)
+    if m:
+        return {"kind": "upsell", "label": f"UPSELL {m.group(1)}", "color": "#059669"}
+    m = re.search(r"/(?:buy-)?down(?:sell)?-?(\d+)/?", page_url)
+    if m:
+        return {"kind": "downsell", "label": f"DOWNSELL {m.group(1)}", "color": "#a855f7"}
+
+    # 6. Step label tipo "Checkout01" ou "Checkout"
+    if step_label.startswith("checkout"):
+        return {"kind": "checkout", "label": "CHECKOUT", "color": "#2563eb"}
 
     return {"kind": "unknown", "label": "ETAPA", "color": "#64748b"}
 
@@ -1818,6 +1876,81 @@ def _extract_buttons_links(buttons: list, page_url: str) -> tuple[str | None, st
     return accept_url, decline_url
 
 
+# Coleta TODAS as accept_urls BuyGoods da página inteira, force-revelando
+# ancestrais com display:none / visibility:hidden. Template-agnóstico — pega
+# Karylief (section.area-kits > ul > li com kar3u/kar6u/kar9u), Elementor BR,
+# qualquer layout.
+COLLECT_PAGE_BUYGOODS_OFFERS_JS = r"""
+() => {
+    const anchors = Array.from(
+        document.querySelectorAll('a[href*="buygoods.com/secure"]')
+    );
+    const out = [];
+    anchors.forEach(a => {
+        const href = a.getAttribute('href') || '';
+        if (!href.toLowerCase().includes('buygoods.com/secure')) return;
+        let url;
+        try { url = new URL(href, location.href); }
+        catch (e) { return; }
+        const codename = url.searchParams.get('product_codename')
+            || url.searchParams.get('item') || null;
+        if (!codename) return;
+        // Texto descritivo do botão/card (procura até 4 níveis de pai pra pegar
+        // contexto tipo "3 BOTTLES / 6 BOTTLES / 9 BOTTLES")
+        let label = (a.innerText || a.textContent || '').trim();
+        if (label.length < 6) {
+            let p = a.parentElement;
+            for (let i = 0; i < 4 && p; i++) {
+                const t = (p.innerText || '').trim();
+                if (t.length > label.length) label = t;
+                if (label.length > 40) break;
+                p = p.parentElement;
+            }
+        }
+        label = label.replace(/\s+/g, ' ').slice(0, 120);
+        out.push({
+            codename: codename,
+            accept_url: url.href,
+            label: label,
+        });
+    });
+    return out;
+}
+"""
+
+
+def detect_page_level_variants(page) -> list[dict]:
+    """Detecta variantes (múltiplos kits selecionáveis) ao nível da página inteira.
+
+    Template-agnóstico: varre TODOS os `<a href*="buygoods.com/secure">` da
+    página (visíveis ou não), agrupa por `product_codename` distinto e retorna
+    a lista quando há ≥2 codenames.
+
+    Útil pra sellers que não usam o template Elementor BR (Karylief, Xelovita,
+    etc.), onde os kits ficam em `section.area-kits > ul > li` ou outros padrões.
+
+    Retorna [] quando há ≤1 codename distinto (não é página de variantes).
+    """
+    try:
+        raw = page.evaluate(COLLECT_PAGE_BUYGOODS_OFFERS_JS) or []
+    except Exception:
+        return []
+    seen: set[str] = set()
+    offers: list[dict] = []
+    for it in raw:
+        cn = (it.get("codename") or "").strip()
+        if not cn or cn in seen:
+            continue
+        seen.add(cn)
+        offers.append({
+            "codename": cn,
+            "accept_url": it.get("accept_url") or "",
+            "button_text": (it.get("label") or "").strip()[:120],
+        })
+    # Só retorna se a página realmente oferece múltiplos kits selecionáveis.
+    return offers if len(offers) >= 2 else []
+
+
 def _extract_all_offers(buttons: list, page_url: str) -> list[dict]:
     """Detecta TODAS as ofertas distintas (variantes) num escopo.
 
@@ -2577,6 +2710,16 @@ def scrape_step(browser_context, url: str, step_label: str,
             post_vsl_accept_url = post_vsl_offer.get("accept_url")
             post_vsl_text_excerpt = post_vsl_offer.get("text_excerpt")
             step_variants = post_vsl_offer.get("variants") or []
+
+        # FALLBACK template-agnóstico: alguns sellers (Karylief, Xelovita, ...)
+        # não usam o container `esconder` do Elementor BR. Coleta TODAS as
+        # accept_urls BuyGoods da página inteira; se houver ≥2 codenames
+        # distintos, são variantes (múltiplos kits selecionáveis).
+        if not step_variants:
+            try:
+                step_variants = detect_page_level_variants(page) or []
+            except Exception:
+                step_variants = []
 
         # Codename efetivo: prioriza post_vsl_offer (esse é o codename do upgrade
         # real), depois accept_url da etapa, depois URL navegada.
@@ -3994,6 +4137,36 @@ def _render_type_badge(step_type: dict) -> str:
     )
 
 
+def _classify_steps_positional(steps: list[dict]) -> list[dict]:
+    """Classifica todas as etapas com fallback posicional para UPSELL N.
+
+    Quando `classify_step_type` retorna "unknown" para uma etapa que está
+    entre o CHECKOUT e o THANK YOU (caso típico de seller com slug por nome
+    do produto: /karylief369/, /xelovita/, /wellnessbox/), atribui
+    "UPSELL N" sequencialmente.
+    """
+    types = [classify_step_type(s) for s in steps]
+    upsell_seq = 0
+    for i, t in enumerate(types):
+        if t["kind"] == "unknown":
+            upsell_seq += 1
+            types[i] = {
+                "kind": "upsell",
+                "label": f"UPSELL {upsell_seq}",
+                "color": "#059669",
+            }
+        elif t["kind"] == "upsell" and t["label"] == "UPSELL":
+            # Upsell genérico de URL BuyGoods sem número — numera por posição
+            upsell_seq += 1
+            types[i] = {**t, "label": f"UPSELL {upsell_seq}"}
+        elif t["kind"] == "upsell":
+            # Upsell já vem numerado do codename Elementor BR
+            m = re.search(r"UPSELL (\d+)", t["label"])
+            if m:
+                upsell_seq = max(upsell_seq, int(m.group(1)))
+    return types
+
+
 def render_funnel_map_compact_html(funnel_data: dict) -> str:
     """Mapa do funil compacto com tags coloridas por tipo + setas de fluxo.
 
@@ -4005,6 +4178,7 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
     items = []
     steps = funnel_data.get("steps") or []
     total = len(steps)
+    step_types = _classify_steps_positional(steps)
 
     for i, step in enumerate(steps):
         label = _esc(step.get("step"))
@@ -4020,7 +4194,7 @@ def render_funnel_map_compact_html(funnel_data: dict) -> str:
             f' · <strong>{_fmt_usd(advertised)}</strong>'
             if advertised is not None else ""
         )
-        step_type = classify_step_type(step)
+        step_type = step_types[i]
         badge = _render_type_badge(step_type)
 
         url_line = f'<span style="color:#6b7280">URL:</span> {_link(urls["primary"])}'
