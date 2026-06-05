@@ -71,9 +71,18 @@
         </section>
 
         <section id="report-section" class="hidden bg-white rounded-lg shadow-sm border border-slate-200 p-8">
-            <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center justify-between mb-4 gap-3 flex-wrap">
                 <h2 class="text-xl font-bold text-slate-900">Relatório</h2>
-                <span id="steps-meta" class="text-xs text-slate-500"></span>
+                <div class="flex items-center gap-3">
+                    <span id="steps-meta" class="text-xs text-slate-500"></span>
+                    <button
+                        id="download-btn"
+                        class="hidden bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium py-1.5 px-3 rounded-md transition"
+                        title="Baixar relatório HTML standalone para compartilhar"
+                    >
+                        ↓ Baixar HTML
+                    </button>
+                </div>
             </div>
             <div id="report-content" class="report-content"></div>
         </section>
@@ -90,8 +99,10 @@
     const reportSection = $("report-section");
     const reportContent = $("report-content");
     const stepsMeta = $("steps-meta");
+    const downloadBtn = $("download-btn");
 
     const ORIGINAL_LABEL = "Analisar funil";
+    let lastReport = null;
 
     function appendStatus(text) {
         const li = document.createElement("li");
@@ -111,6 +122,8 @@
         errorSection.classList.add("hidden");
         reportSection.classList.add("hidden");
         reportContent.innerHTML = "";
+        downloadBtn.classList.add("hidden");
+        lastReport = null;
     }
 
     function setBtnState(disabled) {
@@ -170,6 +183,13 @@
                 reportContent.innerHTML = data.report_html;
                 stepsMeta.textContent = `${data.steps_count} etapas mapeadas`;
                 reportSection.classList.remove("hidden");
+                lastReport = {
+                    url: urlInput.value.trim(),
+                    stepsCount: data.steps_count,
+                    timestamp: new Date(),
+                    reportHtml: data.report_html,
+                };
+                downloadBtn.classList.remove("hidden");
             } catch (err) {
                 showError(err.message);
             } finally {
@@ -184,6 +204,91 @@
     }
 
     analyzeBtn.addEventListener("click", runAnalysis);
+
+    // ─── Download do relatório standalone ────────────────────────────────────
+    const REPORT_CSS = `body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:#f8fafc;color:#1f2937;margin:0;padding:2rem 1rem}
+.container{max-width:64rem;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:2rem}
+.header{border-bottom:2px solid #3b82f6;padding-bottom:1rem;margin-bottom:1.5rem}
+.header h1{margin:0 0 0.5rem;font-size:1.5rem;color:#0f172a}
+.header .meta{color:#6b7280;font-size:0.85rem;display:flex;flex-direction:column;gap:0.2rem}
+.header .meta strong{color:#0f172a}
+.header .meta a{color:#2563eb;text-decoration:underline;word-break:break-all}
+.report-content{font-size:0.95rem;line-height:1.7;color:#1f2937}
+.report-content section{margin:2rem 0;padding-bottom:1.5rem;border-bottom:1px solid #e5e7eb}
+.report-content section:last-child{border-bottom:none}
+.report-content h2{font-size:1.6rem;font-weight:700;margin-top:2rem;margin-bottom:1rem;color:#0f172a;padding-bottom:0.4rem;border-bottom:2px solid #3b82f6}
+.report-content h3{font-size:1.2rem;font-weight:600;margin-top:1.5rem;margin-bottom:0.6rem;color:#1e293b}
+.report-content p{margin-bottom:1rem;line-height:1.75;color:#374151}
+.report-content ul{list-style:disc;padding-left:1.6rem;margin-bottom:1rem;color:#374151}
+.report-content ul ul{margin-top:0.4rem;margin-bottom:0.4rem}
+.report-content li{margin-bottom:0.4rem;line-height:1.6}
+.report-content table{width:100%;border-collapse:collapse;margin:1.2rem 0;font-size:0.9rem}
+.report-content th,.report-content td{border:1px solid #e5e7eb;padding:0.6rem 0.8rem;text-align:left;vertical-align:top}
+.report-content th{background:#f1f5f9;font-weight:600;color:#0f172a}
+.report-content tr:nth-child(even) td{background:#fafafa}
+.report-content strong{color:#0f172a;font-weight:600}
+.report-content code{background:#f1f5f9;padding:0.1rem 0.35rem;border-radius:3px;font-family:ui-monospace,SFMono-Regular,monospace;font-size:0.88em;color:#be185d;word-break:break-all}
+.report-content a{color:#2563eb;text-decoration:underline;word-break:break-all}
+.report-content a:hover{color:#1d4ed8}
+.report-content em{color:#4b5563}`;
+
+    function escapeHtml(s) {
+        return String(s)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+    }
+
+    function buildFilename(analyzedUrl, ts) {
+        let host = "relatorio";
+        try { host = new URL(analyzedUrl).hostname.replace(/^www\./, ""); } catch (_) {}
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}`;
+        return `funil-${host}-${stamp}.html`;
+    }
+
+    function buildStandaloneHtml(state) {
+        const dateStr = state.timestamp.toLocaleString("pt-BR");
+        const safeUrl = escapeHtml(state.url);
+        return `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Funil — ${safeUrl}</title>
+<style>${REPORT_CSS}</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>Relatório de funil</h1>
+    <div class="meta">
+      <div><strong>URL analisada:</strong> <a href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a></div>
+      <div><strong>Data da análise:</strong> ${escapeHtml(dateStr)}</div>
+      <div><strong>Etapas mapeadas:</strong> ${state.stepsCount}</div>
+    </div>
+  </div>
+  <div class="report-content">${state.reportHtml}</div>
+</div>
+</body>
+</html>`;
+    }
+
+    function downloadReport() {
+        if (!lastReport) return;
+        const html = buildStandaloneHtml(lastReport);
+        const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = buildFilename(lastReport.url, lastReport.timestamp);
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+
+    downloadBtn.addEventListener("click", downloadReport);
 </script>
 </body>
 </html>
