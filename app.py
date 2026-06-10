@@ -34,7 +34,7 @@ if not ANTHROPIC_API_KEY:
     raise RuntimeError("ANTHROPIC_API_KEY não configurada no ambiente")
 
 CLAUDE_MODEL = "claude-sonnet-4-5"
-MAX_FUNNEL_STEPS = 10
+MAX_FUNNEL_STEPS = 25
 PAGE_TIMEOUT_MS = 30_000
 SIMULATED_ORDER_PARAMS = {"order_id": "TEST123456", "aff_id": "38"}
 
@@ -4787,15 +4787,26 @@ def render_url_tree_html(funnel_data: dict) -> str:
             buyer_url = step.get("page_url")
         accept_url = step.get("accept_url")
 
-        # Parâmetros buyer — extraídos da própria buyer_url pra ficar honesto
-        # sobre o que o sistema realmente injetou.
+        # Parâmetros buyer — TODOS os params presentes na buyer_url. Não
+        # filtramos por allowlist: sellers diferentes usam nomes distintos
+        # (sessid, vid1, external_order_id, fnid, pfnid, c, b, fid, pg...) e
+        # esconder algum quebra a reprodução manual. `redirect` fica oculto
+        # porque é Base64 longo redundante com a URL navegada.
         param_bits: list[str] = []
         try:
             qs = parse_qs(urlparse(buyer_url or "").query)
-            for key in ("item", "order_id_global", "flag_frontend",
-                        "product_codename", "aff_id", "account_id"):
-                if key in qs and qs[key]:
-                    param_bits.append(f"<code>{_esc(key)}={_esc(qs[key][0])}</code>")
+            # Ordem: chaves canônicas BuyGoods primeiro, depois o restante na
+            # ordem que apareceu na URL (dict preserva ordem em Py3.7+).
+            canonical = ("item", "order_id_global", "flag_frontend",
+                         "product_codename", "aff_id", "account_id")
+            ordered_keys = [k for k in canonical if k in qs] + [
+                k for k in qs if k not in canonical and k != "redirect"
+            ]
+            for key in ordered_keys:
+                values = qs.get(key) or []
+                if not values:
+                    continue
+                param_bits.append(f"<code>{_esc(key)}={_esc(values[0])}</code>")
         except Exception:
             pass
 
@@ -4853,7 +4864,7 @@ def render_url_tree_html(funnel_data: dict) -> str:
         investigate_html = ""
         if investigate_popups:
             details = []
-            for p in investigate_popups[:3]:
+            for p in investigate_popups:
                 pn = p.get("popup_number")
                 kw = p.get("kind_keyword") or p.get("kind") or ""
                 tt = (p.get("trigger_text") or "").strip()
@@ -5011,7 +5022,7 @@ def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
 
         response = client.messages.create(
             model=CLAUDE_MODEL,
-            max_tokens=800,
+            max_tokens=2048,
             temperature=0,
             system=SYSTEM_PROMPT_MINIMAL,
             messages=[{
