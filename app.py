@@ -1266,7 +1266,13 @@ def cloaking_probe(browser_context, page_url: str,
         page = browser_context.new_page()
         try:
             page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-            page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+            # networkidle é bônus — beacons contínuos podem impedi-lo. Se não
+            # chegar em 10 s, seguimos com o DOM que o domcontentloaded já
+            # garantiu.
+            try:
+                page.wait_for_load_state("networkidle", timeout=10_000)
+            except PlaywrightTimeout:
+                pass
             signals = extract_dom_signals(page) or {}
             signals["loaded"] = True
             signals["final_url"] = page.url
@@ -2501,7 +2507,10 @@ def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict |
     page = browser_context.new_page()
     try:
         page.goto(accept_url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10_000)
+        except PlaywrightTimeout:
+            pass
         final_url = page.url
         body_text = page.evaluate("() => document.body.innerText") or ""
 
@@ -2581,7 +2590,10 @@ def recheck_step_prices(browser_context, step: dict) -> dict:
     page = browser_context.new_page()
     try:
         page.goto(scraped_url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10_000)
+        except PlaywrightTimeout:
+            pass
         price_data_2 = extract_prices_structured(page)
         recheck["second_advertised_usd"] = price_data_2["real_advertised_usd"]
     except PlaywrightTimeout:
@@ -2656,7 +2668,15 @@ def scrape_step(browser_context, url: str, step_label: str,
     }
     try:
         page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+        # networkidle é bônus: páginas com beacons/pixels contínuos (VSL, FB,
+        # GA, tracking VTurb) NUNCA ficam quietas por 500 ms e o timeout aqui
+        # abortava o step inteiro deixando title/accept/decline vazios. O DOM
+        # já está pronto pelo domcontentloaded do goto — se networkidle não
+        # chegar rápido, seguimos com o que temos.
+        try:
+            page.wait_for_load_state("networkidle", timeout=10_000)
+        except PlaywrightTimeout:
+            pass
         step_data["loaded"] = True
         body_text = page.evaluate("() => document.body.innerText") or ""
         title = page.title()
