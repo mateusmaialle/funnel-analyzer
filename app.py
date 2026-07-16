@@ -1613,6 +1613,31 @@ def collect_buygoods_links(page) -> dict[str, str | None]:
     return {"accept": accept_url, "decline": decline_url}
 
 
+def is_purchase_url(url: str | None) -> bool:
+    """Detecta se a URL aponta pra endpoint de finalizar compra.
+
+    Usado pra flagrar o "golpe do decline": vendedores que colocam no botão
+    'No Thanks' um href apontando pra URL de compra — quem clica em recusar
+    acaba comprando. Cobre gateways que o sistema já enxerga (BuyGoods,
+    CartPanda) + fallback genérico pra qualquer path /checkout/ ou /purchase.
+    """
+    if not url:
+        return False
+    u = url.lower()
+    patterns = (
+        "buygoods.com/secure/upsell",
+        "buygoods.com/secure/checkout",
+        "buygoods.com/secure/order",
+        "mycartpanda.com/checkout",
+        "cartpanda.com/checkout",
+        "/checkout?",
+        "/checkout/",
+        "/purchase?",
+        "/purchase/",
+    )
+    return any(p in u for p in patterns)
+
+
 # ---------------------------------------------------------------------------
 # Onda 5: separação correta entre UPSELL pós-VSL e DOWNSELL em popup
 # ---------------------------------------------------------------------------
@@ -2500,136 +2525,6 @@ def inventory_hidden_classes(page) -> dict:
         return {"known": [], "unknown": []}
 
 
-def fetch_fallback_real_price(browser_context, accept_url: str | None) -> dict | None:
-    """Segue a URL de aceitar e captura o preço real no fallback do checkout."""
-    if not accept_url:
-        return None
-    page = browser_context.new_page()
-    try:
-        page.goto(accept_url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10_000)
-        except PlaywrightTimeout:
-            pass
-        final_url = page.url
-        body_text = page.evaluate("() => document.body.innerText") or ""
-
-        total_match = re.search(
-            r"Total\s+USD[\s\$]*([0-9]+(?:[\.,][0-9]{2})?)",
-            body_text, re.IGNORECASE,
-        )
-        if total_match:
-            real_price = float(total_match.group(1).replace(",", "."))
-        else:
-            prices = extract_prices_from_text(body_text)
-            real_price = max(prices) if prices else None
-
-        return {
-            "final_url": final_url,
-            "is_failed_upsell_fallback": "failed_upsell" in final_url,
-            "real_price_usd": real_price,
-        }
-    except PlaywrightTimeout:
-        return {"error": "timeout no fallback de checkout"}
-    except Exception as exc:
-        return {"error": f"erro fallback: {exc}"}
-    finally:
-        page.close()
-
-
-def needs_price_recheck(step: dict) -> bool:
-    """Identifica cenário improvável: cobrado < anunciado em mais de $0.50.
-
-    Quando isso acontece, provavelmente o scraper pegou âncora como preço real
-    (preço anunciado inflado) ou o fallback bateu numa página intermediária.
-    Vale repetir a coleta antes de mostrar pro usuário.
-    """
-    advertised = step.get("advertised_price_usd")
-    fb = step.get("fallback_check") or {}
-    real = fb.get("real_price_usd")
-    if advertised is None or real is None:
-        return False
-    return (advertised - real) > 0.50
-
-
-def recheck_step_prices(browser_context, step: dict) -> dict:
-    """Re-navega na página e refaz a coleta de preço + fallback de checkout.
-
-    Adiciona `price_recheck` ao step com:
-        - triggered: True (sempre quando esta função roda)
-        - reason: descrição do cenário que disparou
-        - first_advertised / first_real: valores da 1ª coleta
-        - second_advertised / second_real: valores da 2ª coleta
-        - confirmed: bool — se os dois batem (±$0.50), confirmação real
-        - corrected: bool — se a 2ª coleta atualizou os valores no step
-    """
-    scraped_url = step.get("scraped_url")
-    accept_url = step.get("accept_url")
-    first_advertised = step.get("advertised_price_usd")
-    first_real = (step.get("fallback_check") or {}).get("real_price_usd")
-
-    recheck: dict = {
-        "triggered": True,
-        "reason": (
-            f"Cobrado (${first_real}) menor que anunciado (${first_advertised}) — "
-            "improvável; refazendo coleta."
-        ),
-        "first_advertised_usd": first_advertised,
-        "first_real_usd": first_real,
-        "second_advertised_usd": None,
-        "second_real_usd": None,
-        "confirmed": False,
-        "corrected": False,
-    }
-
-    if not scraped_url:
-        recheck["error"] = "sem scraped_url, não foi possível repetir."
-        step["price_recheck"] = recheck
-        return step
-
-    page = browser_context.new_page()
-    try:
-        page.goto(scraped_url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10_000)
-        except PlaywrightTimeout:
-            pass
-        price_data_2 = extract_prices_structured(page)
-        recheck["second_advertised_usd"] = price_data_2["real_advertised_usd"]
-    except PlaywrightTimeout:
-        recheck["error"] = "timeout ao refazer página."
-    except Exception as exc:
-        recheck["error"] = f"erro refazendo página: {exc}"
-    finally:
-        page.close()
-
-    if accept_url:
-        fb_2 = fetch_fallback_real_price(browser_context, accept_url) or {}
-        recheck["second_real_usd"] = fb_2.get("real_price_usd")
-
-    sa = recheck["second_advertised_usd"]
-    sr = recheck["second_real_usd"]
-
-    # Confirmação: os dois pares batem (1ª ≈ 2ª) — cenário raro mas real.
-    matches_advertised = sa is not None and first_advertised is not None and abs(sa - first_advertised) <= 0.50
-    matches_real = sr is not None and first_real is not None and abs(sr - first_real) <= 0.50
-    recheck["confirmed"] = matches_advertised and matches_real
-
-    # Correção: se 2ª coleta mudou e elimina a inversão, atualiza o step.
-    if not recheck["confirmed"]:
-        new_advertised = sa if sa is not None else first_advertised
-        new_real = sr if sr is not None else first_real
-        if new_advertised is not None and new_real is not None and new_real >= new_advertised - 0.50:
-            step["advertised_price_usd"] = new_advertised
-            if "fallback_check" not in step or step["fallback_check"] is None:
-                step["fallback_check"] = {}
-            step["fallback_check"]["real_price_usd"] = new_real
-            recheck["corrected"] = True
-
-    step["price_recheck"] = recheck
-    return step
-
-
 def scrape_step(browser_context, url: str, step_label: str,
                 page_url: str | None = None) -> dict:
     """Coleta dados de uma página do funil (Upsell, Downsell ou checkout inicial).
@@ -2940,12 +2835,6 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                         f"({n_with_url} com accept_url)."
                     )
 
-                if step.get("accept_url"):
-                    status(f"  └ Capturando preço real (fallback de checkout)...")
-                    step["fallback_check"] = fetch_fallback_real_price(
-                        context, step["accept_url"]
-                    )
-
                 # Cloaking probe: 2 visitas comparadas (limpa vs com parâmetros REAIS
                 # do comprador, propagados do checkout). Decisão de produto: sempre,
                 # em todas as etapas (+ ~3s/etapa aceito).
@@ -2961,16 +2850,19 @@ def walk_funnel(checkout_url: str, status_queue: Queue) -> dict:
                         f"{len(ev.get('vturb_players_only_in_buyer', []))} player(s) só p/ comprador)."
                     )
 
-                if needs_price_recheck(step):
-                    status(f"  └ Cobrado < anunciado — refazendo coleta de preço...")
-                    recheck_step_prices(context, step)
-                    rc = step.get("price_recheck", {})
-                    if rc.get("corrected"):
-                        status("    └ Valores corrigidos na 2ª coleta.")
-                    elif rc.get("confirmed"):
-                        status("    └ Valores confirmados (raro mas consistente).")
-                    else:
-                        status("    └ 2ª coleta inconclusiva — relatório sinalizará.")
+                # Flag "decline = compra": o botão No Thanks deveria levar pra
+                # próxima etapa do funil ou pra thank-you. Se aponta pra URL
+                # de finalizar compra (BuyGoods/CartPanda checkout), é o
+                # padrão manipulativo de fazer quem recusa comprar sem querer.
+                step["decline_is_purchase"] = (
+                    step_index >= 1
+                    and is_purchase_url(step.get("decline_url"))
+                )
+                if step["decline_is_purchase"]:
+                    status(
+                        f"    ⚠ Decline aponta pra URL de compra "
+                        f"({(step.get('decline_url') or '')[:80]})"
+                    )
 
                 funnel_data["steps"].append(step)
 
@@ -4666,15 +4558,27 @@ def _sub_step_is_real_downsell(sub: dict, parent_codename: str | None) -> bool:
 def build_insights_data(funnel_data: dict) -> dict:
     """Coleta sinais factuais para o parágrafo de insights do Claude.
 
-    Foca em 3 categorias (cloaking, popups, gamificação) — sem preço, sem
-    codename normalizado, sem veredito. Cada item vira fato citável.
+    4 categorias (sem preço, sem codename, sem veredito):
+      - cloaking: página diferente para revisor vs comprador
+      - popups: downsells em modal interno
+      - gamification: raspadinha/roleta/canvas
+      - decline_scam: botão 'No Thanks' que compra (padrão manipulativo grave)
     """
     cloaking: list[dict] = []
     popups: list[dict] = []
     gamification: list[dict] = []
+    decline_scam: list[dict] = []
 
     for step in funnel_data.get("steps") or []:
         step_label = step.get("step") or "?"
+
+        # Golpe do decline (flag setada em walk_funnel)
+        if step.get("decline_is_purchase"):
+            decline_scam.append({
+                "step": step_label,
+                "decline_url": step.get("decline_url"),
+                "accept_url": step.get("accept_url"),
+            })
 
         # Cloaking — usa cloaking_probe (sim/não + evidência sucinta)
         cp = step.get("cloaking_probe") or {}
@@ -4773,6 +4677,7 @@ def build_insights_data(funnel_data: dict) -> dict:
         "cloaking": cloaking,
         "popups": popups,
         "gamification": gamification,
+        "decline_scam": decline_scam,
     }
 
 
@@ -4854,6 +4759,17 @@ def render_url_tree_html(funnel_data: dict) -> str:
                 'vertical-align:middle" '
                 'title="Etapa segue na mesma URL — provavelmente downsell em popup/modal">'
                 '⤴ mesmo URL da etapa anterior</span>'
+            )
+        scam_tag = ""
+        if step.get("decline_is_purchase"):
+            scam_tag = (
+                '<span style="display:inline-block;background:#dc2626;'
+                'color:#fff;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;'
+                'padding:0.15rem 0.5rem;border-radius:3px;margin-left:0.5rem;'
+                'vertical-align:middle" '
+                'title="O botão \'No Thanks\' desta etapa aponta pra URL de finalizar compra '
+                '— quem clica em recusar acaba comprando">'
+                '⚠ DECLINE COMPRA</span>'
             )
 
         def _url_row(label: str, url: str | None) -> str:
@@ -4941,6 +4857,7 @@ def render_url_tree_html(funnel_data: dict) -> str:
             f'<div style="margin-bottom:0.3rem">{badge}'
             f'<strong>{step_label}{" — " + title if title else ""}</strong>'
             f'{same_page_tag}'
+            f'{scam_tag}'
             f'</div>'
             f'{url_lines}'
             f'{params_html}'
@@ -4968,6 +4885,11 @@ do bloco `<<<INSIGHTS_DATA>>>`.
 
 # O que o parágrafo deve cobrir (e SÓ isso)
 
+- **Golpe do decline** (PRIORITÁRIO — cite PRIMEIRO se `decline_scam` tem
+  entradas): quando o botão 'No Thanks' aponta pra URL de finalizar compra,
+  quem clica em recusar acaba comprando. Ex: "⚠ Etapa 2 tem botão 'No Thanks'
+  apontando pra URL de compra — quem recusa acaba efetuando pedido". Esse é
+  o sinal mais grave; abra o parágrafo com ele quando presente.
 - **Cloaking**: se há etapas com `is_cloaking_likely=true`, cite quais e a
   evidência sucinta. Ex: "Cloaking detectado nas Etapas 1 e 2 — player VTurb só
   aparece para comprador real". Se nenhuma, não mencione.
@@ -4981,19 +4903,22 @@ do bloco `<<<INSIGHTS_DATA>>>`.
 
 # Proibido
 
-- Veredicto Legítimo/Suspeito/Golpe.
+- Veredicto Legítimo/Suspeito/Golpe **em GERAL** (mas você PODE descrever o
+  padrão factual "decline aponta pra URL de compra" — isso é fato, não juízo).
 - Recomendações para o time.
 - Citar preços, codenames, kits, order bumps.
 - Comentar dark patterns, network, PII, cookies, scripts.
-- Adjetivos de juízo ("preocupante", "agressivo", "abusivo").
+- Adjetivos de juízo em geral ("preocupante", "agressivo", "abusivo") — mas
+  "⚠" no início da menção ao decline_scam é permitido pra sinalizar prioridade.
 - Sugerir ações.
 
 # Formato
 
 - HTML puro, sem markdown, sem `<html>/<head>/<body>`.
 - Português brasileiro, registro descritivo neutro.
-- Se TODAS as 3 categorias estiverem vazias, escreva: "Não foram detectados
-  sinais de cloaking, popups internos ou gamificação nas etapas analisadas."
+- Se TODAS as 4 categorias estiverem vazias, escreva: "Não foram detectados
+  sinais de decline manipulativo, cloaking, popups internos ou gamificação
+  nas etapas analisadas."
 - O parágrafo deve caber em 4-6 linhas. Sem digressão. Sem repetir o que já
   está visível na árvore."""
 
