@@ -2563,11 +2563,17 @@ def scrape_step(browser_context, url: str, step_label: str,
     }
     try:
         page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
+        # Aguarda evento `load` (imagens/fonts/CSS terminam) — alguns funis
+        # Elementor BR só injetam o botão "No Thanks" DEPOIS do load completo
+        # porque o script depende de recursos externos (ex: Horse Peak UP3
+        # não mostra decline com só domcontentloaded, mostra em 5s após load).
+        try:
+            page.wait_for_load_state("load", timeout=15_000)
+        except PlaywrightTimeout:
+            pass
         # networkidle é bônus: páginas com beacons/pixels contínuos (VSL, FB,
         # GA, tracking VTurb) NUNCA ficam quietas por 500 ms e o timeout aqui
-        # abortava o step inteiro deixando title/accept/decline vazios. O DOM
-        # já está pronto pelo domcontentloaded do goto — se networkidle não
-        # chegar rápido, seguimos com o que temos.
+        # abortava o step inteiro deixando title/accept/decline vazios.
         try:
             page.wait_for_load_state("networkidle", timeout=10_000)
         except PlaywrightTimeout:
@@ -2580,7 +2586,18 @@ def scrape_step(browser_context, url: str, step_label: str,
         page_host = (urlparse(page.url).netloc or "").lower()
         price_data = extract_prices_structured(page)
         dom_signals = extract_dom_signals(page)
+        # Polling de decline: alguns funis (Elementor BR + VTurb) liberam o
+        # botão "No Thanks" só após timer de reveal (4-5s após load). Se a
+        # primeira coleta achou accept_url mas decline vazio, é o sinal
+        # típico — retenta até 3x com 2s de espera. Se a página não tem
+        # decline mesmo (thank-you, checkout), a 1ª coleta já retorna e a
+        # 2ª tentativa não roda porque accept também está vazio.
         links = collect_buygoods_links(page)
+        for _retry in range(3):
+            if links.get("decline") or not links.get("accept"):
+                break
+            page.wait_for_timeout(2000)
+            links = collect_buygoods_links(page)
         risk = detect_risk_flags(body_text)
         network_summary = summarize_network_activity(requests_log, page_host)
         cookies_storage = collect_cookies_storage(browser_context, page)
