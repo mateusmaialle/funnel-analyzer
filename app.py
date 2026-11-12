@@ -4985,7 +4985,6 @@ def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
         response = client.messages.create(
             model=CLAUDE_MODEL,
             max_tokens=2048,
-            temperature=0,
             system=SYSTEM_PROMPT_MINIMAL,
             messages=[{
                 "role": "user",
@@ -5066,7 +5065,6 @@ def generate_report(funnel_data: dict, mode: str = "expanded") -> str:
     response = client.messages.create(
         model=CLAUDE_MODEL,
         max_tokens=max_tokens,
-        temperature=0,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
