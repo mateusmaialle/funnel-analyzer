@@ -8,7 +8,7 @@ nixPkgs = ["python311", "playwright-driver"]
 cmds = [
     "python -m venv --copies /opt/venv",
     ". /opt/venv/bin/activate && pip install -r requirements.txt",
-    ". /opt/venv/bin/activate && playwright install --with-deps chromium",
+    ". /opt/venv/bin/activate && playwright install chromium",
 ]
 
 [start]
